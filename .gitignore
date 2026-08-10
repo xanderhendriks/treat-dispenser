@@ -1,0 +1,9 @@
+kicad/#auto_saved_files#
+kicad/.history/*
+kicad/.konnect/*
+kicad/*.lck
+kicad/treat_dispenser.step
+kicad/treat_dispenser-backups/*
+kicad/local_library.bak
+kicad/production/**
+kicad/fp-info-cache
