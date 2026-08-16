@@ -260,7 +260,12 @@
     "equivalence_files": []
   },
   "erc": {
-    "erc_exclusions": [],
+    "erc_exclusions": [
+      [
+        "pin_to_pin|3416300|1943100|533d9ff6-45cb-4f39-aebe-96555c3d8084|72f95aa5-e327-4cdc-98b3-5b1ba84d8102|/3ce6e891-b0a7-4305-a592-3a213f3f8d4a|/3ce6e891-b0a7-4305-a592-3a213f3f8d4a|/3ce6e891-b0a7-4305-a592-3a213f3f8d4a",
+        "These are both the battery + terminal"
+      ]
+    ],
     "meta": {
       "version": 0
     },
@@ -610,6 +615,30 @@
           "label": "#",
           "name": "${ITEM_NUMBER}",
           "show": false
+        },
+        {
+          "group_by": false,
+          "label": "SupplierPN",
+          "name": "SupplierPN",
+          "show": true
+        },
+        {
+          "group_by": false,
+          "label": "LCSC",
+          "name": "LCSC",
+          "show": true
+        },
+        {
+          "group_by": false,
+          "label": "MP",
+          "name": "MP",
+          "show": true
+        },
+        {
+          "group_by": false,
+          "label": "Supplier",
+          "name": "Supplier",
+          "show": true
         }
       ],
       "filter_string": "",
@@ -660,13 +689,13 @@
         "uuid": "3ce6e891-b0a7-4305-a592-3a213f3f8d4a"
       }
     ],
-    "used_designators": "",
+    "used_designators": "D3,#PWR1,#PWR3,#PWR5,#PWR7,#PWR45,#PWR48,#PWR58-64,R18-19,#FLG1-6,C1,TP1-3",
     "variants": []
   },
   "sheets": [
     [
       "3ce6e891-b0a7-4305-a592-3a213f3f8d4a",
-      "treat_dispencer"
+      "treat_dispenser"
     ]
   ],
   "text_variables": {},
