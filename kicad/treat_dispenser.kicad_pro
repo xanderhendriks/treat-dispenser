@@ -539,7 +539,7 @@
     "annotate_start_num": 0,
     "annotation": {
       "method": 0,
-      "sort_order": 0
+      "sort_order": 1
     },
     "bom_export_filename": "${PROJECTNAME}.csv",
     "bom_fmt_presets": [],
@@ -689,7 +689,7 @@
         "uuid": "3ce6e891-b0a7-4305-a592-3a213f3f8d4a"
       }
     ],
-    "used_designators": "",
+    "used_designators": "F1,J1-6,R1-16,#FLG1-4,D1,BT1,#PWR1-69,C1-17,CP1,L1,SW1-2,TP1-2,U1-8",
     "variants": []
   },
   "sheets": [
