@@ -162,7 +162,7 @@
         "min_track_width": 0.2,
         "min_via_annular_width": 0.1,
         "min_via_diameter": 0.5,
-        "solder_mask_to_copper_clearance": 0.0,
+        "solder_mask_to_copper_clearance": 0.005,
         "use_height_for_length_calcs": true
       },
       "teardrop_options": [
@@ -661,6 +661,24 @@
           "label": "Supplier",
           "name": "Supplier",
           "show": true
+        },
+        {
+          "group_by": false,
+          "label": "FT Rotation Offset",
+          "name": "FT Rotation Offset",
+          "show": false
+        },
+        {
+          "group_by": false,
+          "label": "SNAPEDA_PN",
+          "name": "SNAPEDA_PN",
+          "show": false
+        },
+        {
+          "group_by": false,
+          "label": "MF",
+          "name": "MF",
+          "show": false
         }
       ],
       "filter_string": "",
@@ -711,7 +729,7 @@
         "uuid": "3ce6e891-b0a7-4305-a592-3a213f3f8d4a"
       }
     ],
-    "used_designators": "F1,J1-6,R1-16,#FLG1-4,D1,BT1,#PWR1-69,C1-17,CP1,L1,SW1-2,TP1-2,U1-8",
+    "used_designators": "",
     "variants": []
   },
   "sheets": [
