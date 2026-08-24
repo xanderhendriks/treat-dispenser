@@ -1823,10 +1823,12 @@
 					)
 				)
 			)
-			(pin output line
-				(at 8.89 0 180)
+		)
+		(symbol "DRV5055_1_1"
+			(pin power_in line
+				(at 0 -7.62 90)
 				(length 2.54)
-				(name "OUT"
+				(name "GND"
 					(effects
 						(font
 							(size 1.27 1.27)
@@ -1841,10 +1843,10 @@
 					)
 				)
 			)
-			(pin power_in line
-				(at 0 -7.62 90)
+			(pin output line
+				(at 8.89 0 180)
 				(length 2.54)
-				(name "GND"
+				(name "OUT"
 					(effects
 						(font
 							(size 1.27 1.27)
