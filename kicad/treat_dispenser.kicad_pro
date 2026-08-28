@@ -52,7 +52,7 @@
         "zones": {
           "border_display_style": 2,
           "border_hatch_pitch": 0.5,
-          "corner_radius": 0.3,
+          "corner_radius": 0.25,
           "corner_smoothing": 2,
           "fill_mode": 0,
           "hatch_gap": 1.5,
@@ -62,11 +62,11 @@
           "hatch_thickness": 1.0,
           "min_clearance": 0.2,
           "min_island_area": 10.0,
-          "min_thickness": 0.2,
+          "min_thickness": 0.25,
           "pad_connection": 2,
           "remove_islands": 0,
-          "thermal_relief_gap": 0.2,
-          "thermal_relief_spoke_width": 0.2
+          "thermal_relief_gap": 0.5,
+          "thermal_relief_spoke_width": 0.5
         }
       },
       "diff_pair_dimensions": [
@@ -126,8 +126,8 @@
           "0.2mm in 0.6mm via is allowed."
         ],
         [
-          "silk_edge_clearance|167640000|76604000|3bd5931e-9f23-4afb-9a30-8ef930656c05|76d6608f-4bb8-4657-b3fa-66970214432e",
-          "The antenna is designed to extend out from the board."
+          "silk_edge_clearance|167694600|76658600|3bd5931e-9f23-4afb-9a30-8ef930656c05|76d6608f-4bb8-4657-b3fa-66970214432e",
+          "Antenna crosses the PCB edge."
         ]
       ],
       "meta": {
@@ -268,6 +268,7 @@
         0.25,
         0.3,
         0.5,
+        0.6,
         2.0
       ],
       "tuning_pattern_settings": {
@@ -818,7 +819,7 @@
         "uuid": "3ce6e891-b0a7-4305-a592-3a213f3f8d4a"
       }
     ],
-    "used_designators": "TP2",
+    "used_designators": "",
     "variants": []
   },
   "sheets": [
