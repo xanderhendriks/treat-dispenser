@@ -35,9 +35,19 @@ newest releases that still compile against SDK 36 — everything above them
 (core-ktx 1.19, activity-compose 1.13, Compose 1.12, lifecycle 2.11) refuses
 anything below SDK 37.
 
-AGP is on the 8.x line rather than 9.x. AGP 9.0 folds Kotlin support into AGP
-itself, which means dropping the ``kotlin-android`` plugin; 8.x is what any
-recent Android Studio opens without complaint.
+AGP 9.4.0 on Gradle 9.7.1, and it has to be that line rather than 8.x: Android
+Studio 2026.1 bundles a Java 25 JBR, and Gradle 8.x refuses to run on anything
+above Java 24 — it fails the sync with nothing but ``25.0.3`` as the error
+message, which leaves the project with no modules and no run configuration.
+
+AGP 9.0 also folds Kotlin support into AGP itself, so there is no
+``kotlin-android`` plugin in the build files; the Compose compiler plugin is
+still applied separately, and ``jvmTarget`` moved from the ``kotlinOptions``
+block to ``kotlin { compilerOptions { } }`` in Kotlin 2.4.
+
+The first build installs whatever SDK packages are missing on its own, given
+the licences have been accepted, so SDK Platform 36 and Build-Tools 36.1.0 do
+not have to be fetched by hand.
 
 Building
 --------

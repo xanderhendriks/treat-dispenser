@@ -3,11 +3,11 @@ FROM ubuntu:24.04
 ARG ANDROID_CMDLINE_TOOLS=13114758
 ARG ANDROID_API=36
 ARG ANDROID_BUILD_TOOLS=36.1.0
-ARG GRADLE_VERSION=8.14.5
+ARG GRADLE_VERSION=9.7.1
 
 ENV ANDROID_HOME=/opt/android-sdk
 ENV GRADLE_HOME=/opt/gradle
-ENV JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+ENV JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
 ENV PATH=${GRADLE_HOME}/bin:${ANDROID_HOME}/platform-tools:${ANDROID_HOME}/cmdline-tools/latest/bin:${PATH}
 
 USER root
@@ -18,7 +18,7 @@ RUN <<EOF
         curl \
         git \
         locales \
-        openjdk-17-jdk-headless \
+        openjdk-21-jdk-headless \
         sudo \
         unzip \
         wget

@@ -1,7 +1,9 @@
 [versions]
-# AGP 8.x rather than 9.x: 9.0 folds Kotlin support into AGP itself, and this
-# is the line every recent Android Studio can still open without complaint.
-agp = "8.13.2"
+# AGP 9.x with Gradle 9.x: Android Studio 2026.1 bundles a Java 25 JBR, and
+# Gradle 8.x refuses to run on anything above Java 24. AGP 9.0 also folds
+# Kotlin support into AGP itself, so there is no kotlin-android plugin here;
+# only the Compose compiler plugin is still applied separately.
+agp = "9.4.0"
 kotlin = "2.4.10"
 
 # Pinned to the newest releases that still compile against SDK 36. Everything
@@ -23,5 +25,4 @@ androidx-lifecycle-runtime-compose = { group = "androidx.lifecycle", name = "lif
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
-kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
