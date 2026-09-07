@@ -1,0 +1,27 @@
+[versions]
+# AGP 8.x rather than 9.x: 9.0 folds Kotlin support into AGP itself, and this
+# is the line every recent Android Studio can still open without complaint.
+agp = "8.13.2"
+kotlin = "2.4.10"
+
+# Pinned to the newest releases that still compile against SDK 36. Everything
+# above these (core-ktx 1.19, activity-compose 1.13, Compose 1.12, lifecycle
+# 2.11) refuses anything below SDK 37.
+activityCompose = "1.12.4"
+composeBom = "2026.06.01"
+coreKtx = "1.18.0"
+lifecycle = "2.10.0"
+
+[libraries]
+androidx-activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "activityCompose" }
+androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
+androidx-compose-material3 = { group = "androidx.compose.material3", name = "material3" }
+androidx-compose-ui = { group = "androidx.compose.ui", name = "ui" }
+androidx-compose-ui-tooling-preview = { group = "androidx.compose.ui", name = "ui-tooling-preview" }
+androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
+androidx-lifecycle-runtime-compose = { group = "androidx.lifecycle", name = "lifecycle-runtime-compose", version.ref = "lifecycle" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
