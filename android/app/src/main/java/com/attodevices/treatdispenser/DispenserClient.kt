@@ -47,6 +47,10 @@ enum class LinkState {
 data class DispenserState(
     val link: LinkState = LinkState.STOPPED,
     val status: DispenserProtocol.Status? = null,
+    val clock: DispenserProtocol.Clock? = null,
+    val schedule: DispenserProtocol.Schedule? = null,
+    /* The service is missing a characteristic we expected, so some readings will never arrive */
+    val servicesIncomplete: Boolean = false,
     val detail: String = "",
 )
 
@@ -113,17 +117,24 @@ class DispenserClient(private val context: Context) {
     /** Drop the link and stop scanning. */
     fun stop() {
         handler.removeCallbacks(scanTimeout)
+        handler.removeCallbacks(pairingTimeout)
         stopScan()
         unregisterBondReceiver()
 
         gatt?.close()
         gatt = null
 
-        update(LinkState.STOPPED, status = null)
+        update(
+            LinkState.STOPPED,
+            status = null,
+            clock = null,
+            schedule = null,
+            servicesIncomplete = false,
+        )
     }
 
     /**
-     * Ask the dispenser to home the drum or to advance it one slot.
+     * Ask the dispenser to home the drum, or to move it one slot either way.
      *
      * The write is acknowledged long before the drum stops turning, so the
      * answer arrives as a status notification rather than as a return value.
@@ -188,6 +199,19 @@ class DispenserClient(private val context: Context) {
         update(LinkState.NOT_FOUND, detail = "Is the dispenser powered up?")
     }
 
+    /*
+     * A refused bond normally comes back as BOND_NONE, but a dispenser that
+     * drops the request without answering leaves the stack with nothing to
+     * broadcast, and the UI would sit in PAIRING for good. Android gives no
+     * public way to cancel a bond in flight, so the timer only stops waiting
+     * on it; a bond that lands late is picked up by the next attempt, which
+     * finds the device already bonded.
+     */
+    private val pairingTimeout = Runnable {
+        unregisterBondReceiver()
+        update(LinkState.REJECTED, detail = "Reset the dispenser and try within a minute")
+    }
+
     private fun stopScan() {
         if (!scanning) {
             return
@@ -215,10 +239,14 @@ class DispenserClient(private val context: Context) {
         if (!target.createBond()) {
             unregisterBondReceiver()
             update(LinkState.FAILED, detail = "Could not start pairing")
+            return
         }
+
+        handler.postDelayed(pairingTimeout, PAIRING_TIMEOUT_MS)
     }
 
     private fun openGatt(target: BluetoothDevice) {
+        handler.removeCallbacks(pairingTimeout)
         unregisterBondReceiver()
         update(LinkState.CONNECTING)
 
@@ -246,6 +274,7 @@ class DispenserClient(private val context: Context) {
                  * means here.
                  */
                 BluetoothDevice.BOND_NONE -> {
+                    handler.removeCallbacks(pairingTimeout)
                     unregisterBondReceiver()
                     update(LinkState.REJECTED, detail = "Reset the dispenser and try within a minute")
                 }
@@ -307,7 +336,14 @@ class DispenserClient(private val context: Context) {
             if (_state.value.link == LinkState.CONNECTING) {
                 update(LinkState.REJECTED, detail = "Reset the dispenser and try within a minute")
             } else {
-                update(LinkState.STOPPED, status = null, detail = "Disconnected")
+                update(
+                    LinkState.STOPPED,
+                    status = null,
+                    clock = null,
+                    schedule = null,
+                    servicesIncomplete = false,
+                    detail = "Disconnected",
+                )
             }
         }
 
@@ -387,9 +423,7 @@ class DispenserClient(private val context: Context) {
             value: ByteArray,
             status: Int,
         ) {
-            if (status == BluetoothGatt.GATT_SUCCESS && characteristic.uuid == DispenserProtocol.STATUS_UUID) {
-                onStatus(value)
-            }
+            onRead(gatt, characteristic.uuid, value.takeIf { status == BluetoothGatt.GATT_SUCCESS })
         }
 
         /* Called instead of the ByteArray overload below Android 13 */
@@ -399,9 +433,11 @@ class DispenserClient(private val context: Context) {
             characteristic: BluetoothGattCharacteristic,
             status: Int,
         ) {
-            if (status == BluetoothGatt.GATT_SUCCESS && characteristic.uuid == DispenserProtocol.STATUS_UUID) {
-                onStatus(characteristic.value ?: return)
-            }
+            onRead(
+                gatt,
+                characteristic.uuid,
+                characteristic.value?.takeIf { status == BluetoothGatt.GATT_SUCCESS },
+            )
         }
     }
 
@@ -425,13 +461,70 @@ class DispenserClient(private val context: Context) {
         }
     }
 
-    private fun readStatus(gatt: BluetoothGatt) {
+    private fun readStatus(gatt: BluetoothGatt) = read(gatt, DispenserProtocol.STATUS_UUID)
+
+    /**
+     * Start a read, reporting whether the characteristic was there to read.
+     *
+     * A bonded phone does not re-discover services, so a dispenser whose
+     * firmware gained a characteristic after pairing offers it from the phone
+     * cache without that characteristic in it. Saying so beats waiting for a
+     * read that can never come back.
+     */
+    private fun read(gatt: BluetoothGatt, uuid: UUID): Boolean {
         val characteristic = gatt
             .getService(DispenserProtocol.SERVICE_UUID)
-            ?.getCharacteristic(DispenserProtocol.STATUS_UUID)
-            ?: return
+            ?.getCharacteristic(uuid)
 
-        gatt.readCharacteristic(characteristic)
+        if (characteristic == null) {
+            Log.w(TAG, "The dispenser service has no $uuid characteristic")
+            update(servicesIncomplete = true)
+            return false
+        }
+
+        return gatt.readCharacteristic(characteristic)
+    }
+
+    /*
+     * One GATT operation is in flight at a time, so the three reads run as a
+     * chain, each one starting the next as it comes back. A read that failed
+     * still moves the chain along, so a dispenser with no clock cannot keep the
+     * schedule from being read.
+     */
+    private fun onRead(gatt: BluetoothGatt, uuid: UUID, value: ByteArray?) {
+        when (uuid) {
+            DispenserProtocol.STATUS_UUID -> {
+                value?.let { onStatus(it) }
+                read(gatt, DispenserProtocol.TIME_UUID)
+            }
+
+            DispenserProtocol.TIME_UUID -> {
+                value?.let { onClock(it) }
+                read(gatt, DispenserProtocol.SCHEDULE_UUID)
+            }
+
+            DispenserProtocol.SCHEDULE_UUID -> value?.let { onSchedule(it) }
+        }
+    }
+
+    private fun onClock(value: ByteArray) {
+        val clock = DispenserProtocol.parseClock(value)
+        if (clock == null) {
+            Log.w(TAG, "Ignoring a ${value.size} byte clock")
+            return
+        }
+
+        update(clock = clock)
+    }
+
+    private fun onSchedule(value: ByteArray) {
+        val schedule = DispenserProtocol.parseSchedule(value)
+        if (schedule == null) {
+            Log.w(TAG, "Ignoring a ${value.size} byte schedule")
+            return
+        }
+
+        update(schedule = schedule)
     }
 
     private fun onStatus(value: ByteArray) {
@@ -450,14 +543,27 @@ class DispenserClient(private val context: Context) {
     private fun update(
         link: LinkState = _state.value.link,
         status: DispenserProtocol.Status? = _state.value.status,
+        clock: DispenserProtocol.Clock? = _state.value.clock,
+        schedule: DispenserProtocol.Schedule? = _state.value.schedule,
+        servicesIncomplete: Boolean = _state.value.servicesIncomplete,
         detail: String = _state.value.detail,
     ) {
-        _state.value = DispenserState(link = link, status = status, detail = detail)
+        _state.value = DispenserState(
+            link = link,
+            status = status,
+            clock = clock,
+            schedule = schedule,
+            servicesIncomplete = servicesIncomplete,
+            detail = detail,
+        )
     }
 
     private companion object {
         const val TAG = "DispenserClient"
         const val SCAN_TIMEOUT_MS = 15_000L
+
+        /* Pairing with no passkey to exchange takes a moment; this is only a backstop */
+        const val PAIRING_TIMEOUT_MS = 30_000L
         const val RETRY_DELAY_MS = 600L
 
         /* android.bluetooth does not expose these, but the stack returns them */

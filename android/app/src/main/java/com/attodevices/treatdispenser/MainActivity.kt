@@ -47,6 +47,7 @@ class MainActivity : ComponentActivity() {
                         onConnect = { requestPermissions.launch(REQUIRED_PERMISSIONS) },
                         onHome = model::home,
                         onNext = model::next,
+                        onPrevious = model::previous,
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(insets),

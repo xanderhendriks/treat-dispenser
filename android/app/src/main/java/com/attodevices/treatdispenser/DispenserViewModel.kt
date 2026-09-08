@@ -23,6 +23,8 @@ class DispenserViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun next() = client.send(DispenserProtocol.COMMAND_ADVANCE)
 
+    fun previous() = client.send(DispenserProtocol.COMMAND_RETREAT)
+
     override fun onCleared() {
         client.stop()
         super.onCleared()
