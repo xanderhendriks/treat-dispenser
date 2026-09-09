@@ -23,6 +23,9 @@ class DispenserViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun next() = client.send(DispenserProtocol.COMMAND_ADVANCE)
 
+    /** Park [slot] at the opening; slot 0 is the home slot. */
+    fun goToSlot(slot: Int) = client.send(DispenserProtocol.commandForSlot(slot))
+
     fun previous() = client.send(DispenserProtocol.COMMAND_RETREAT)
 
     override fun onCleared() {

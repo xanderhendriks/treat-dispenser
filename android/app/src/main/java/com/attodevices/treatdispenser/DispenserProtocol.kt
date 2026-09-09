@@ -26,12 +26,44 @@ object DispenserProtocol {
     /** Turn the drum back to the previous magnet, dispensing nothing. */
     const val COMMAND_RETREAT: Byte = 0x03
 
+    /**
+     * Adding a drum slot number to this parks that slot at the opening, so 0x10
+     * to 0x13 cover the four slots. Slot 0 is the home slot, which makes 0x10
+     * another way of writing [COMMAND_HOME].
+     *
+     * The firmware needs a calibrated drum to tell its slots apart and answers
+     * [Result.NO_MAP] when it has none, so these are not interchangeable with
+     * next and previous, which work on any drum.
+     */
+    const val COMMAND_SLOT_BASE: Byte = 0x10
+
+    /** Slots on the drum, matching DISPENSER_SLOT_COUNT in the firmware. */
+    const val SLOT_COUNT = 4
+
+    /** The home slot, so that slot numbering in the app matches the firmware. */
+    const val SLOT_HOME = 0
+
+    /**
+     * The command byte that parks [slot] at the opening.
+     *
+     * @throws IllegalArgumentException for a slot the drum does not have, which
+     *         would otherwise be written as an opcode the firmware rejects.
+     */
+    fun commandForSlot(slot: Int): Byte {
+        require(slot in 0 until SLOT_COUNT) { "No slot $slot on a $SLOT_COUNT slot drum" }
+
+        return (COMMAND_SLOT_BASE + slot).toByte()
+    }
+
     private const val STATE_BUSY = 0x01
 
     private const val CLOCK_PRESENT = 0x01
     private const val CLOCK_VALID = 0x02
 
-    /* Stands in for the next slot when the firmware has none armed */
+    /*
+     * Stands in both for the next feeding time when the firmware has none armed
+     * and for the drum slot when it is not on one it can name.
+     */
     private const val SLOT_NONE = 0xff
 
     /** How the dispenser's last move ended. */
@@ -39,17 +71,29 @@ object DispenserProtocol {
         NONE,
         OK,
         TIMEOUT,
-        HOME_NOT_FOUND,
+
+        /** A full drum went by without the slot that was asked for. */
+        NOT_FOUND,
         FAILED,
+
+        /** The drum has no slot map, so it cannot be sent to a slot by number. */
+        NO_MAP,
         UNKNOWN,
     }
 
-    /** The four bytes of the status characteristic. */
+    /** The status characteristic. */
     data class Status(
         val busy: Boolean,
         val lastCommand: Byte,
         val lastResult: Result,
         val atHome: Boolean,
+
+        /**
+         * Drum slot at the opening, or null when the firmware cannot name one:
+         * parked between magnets, still turning, no slot map, or a build old
+         * enough not to send this byte at all.
+         */
+        val slot: Int?,
     )
 
     /**
@@ -69,7 +113,12 @@ object DispenserProtocol {
         val second: Int,
     )
 
-    /** One programmed dispensing time. */
+    /**
+     * One programmed dispensing time.
+     *
+     * A feeding time, not a drum position: the firmware calls both "slots" but
+     * only the drum ones are what [commandForSlot] addresses.
+     */
     data class Slot(val hour: Int, val minute: Int)
 
     /** The programmed schedule, and which slot the RTC alarm is armed for. */
@@ -132,13 +181,20 @@ object DispenserProtocol {
     }
 
     /**
-     * Parse a status notification or read. Returns null for anything that is
-     * not the four bytes the firmware sends, so a truncated packet cannot be
-     * mistaken for an idle dispenser.
+     * Parse a status notification or read. Returns null for anything shorter
+     * than the four bytes every firmware sends, so a truncated packet cannot be
+     * mistaken for an idle dispenser. The slot byte after those four is
+     * optional, which is what lets this read an older firmware too.
      */
     fun parseStatus(value: ByteArray): Status? {
         if (value.size < 4) {
             return null
+        }
+
+        val slot = if (value.size >= 5) {
+            (value[4].toInt() and 0xff).takeIf { it != SLOT_NONE }
+        } else {
+            null
         }
 
         return Status(
@@ -148,11 +204,13 @@ object DispenserProtocol {
                 0x00 -> Result.NONE
                 0x01 -> Result.OK
                 0x02 -> Result.TIMEOUT
-                0x03 -> Result.HOME_NOT_FOUND
+                0x03 -> Result.NOT_FOUND
                 0x04 -> Result.FAILED
+                0x05 -> Result.NO_MAP
                 else -> Result.UNKNOWN
             },
             atHome = value[3].toInt() != 0,
+            slot = slot,
         )
     }
 }

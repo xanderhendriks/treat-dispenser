@@ -2,6 +2,8 @@ package com.attodevices.treatdispenser.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -9,6 +11,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -30,6 +33,7 @@ fun DispenserScreen(
     state: DispenserState,
     onConnect: () -> Unit,
     onHome: () -> Unit,
+    onSlot: (Int) -> Unit,
     onNext: () -> Unit,
     onPrevious: () -> Unit,
     modifier: Modifier = Modifier,
@@ -101,34 +105,104 @@ fun DispenserScreen(
         }
 
         if (ready) {
-            Button(
-                onClick = onHome,
-                enabled = !busy,
+            GroupLabel("Go to slot")
+
+            /*
+             * Home is slot 0, so it belongs with the numbered ones rather than
+             * on its own: together they are the four places the drum can be
+             * sent, and any of them is one press away.
+             */
+            Row(
                 modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("Home")
+                SlotButton(
+                    label = "Home",
+                    onClick = onHome,
+                    enabled = !busy,
+                    modifier = Modifier.weight(1f),
+                )
+
+                for (slot in 1 until DispenserProtocol.SLOT_COUNT) {
+                    SlotButton(
+                        label = slot.toString(),
+                        onClick = { onSlot(slot) },
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(24.dp))
+            HorizontalDivider()
+            Spacer(Modifier.height(24.dp))
 
-            Button(
-                onClick = onNext,
-                enabled = !busy,
+            /*
+             * Stepping one slot at a time works on any drum, calibrated or not,
+             * which is the other reason to keep it apart from going to a slot by
+             * number.
+             */
+            GroupLabel("Step one slot")
+
+            Row(
                 modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("Next")
-            }
+                Button(
+                    onClick = onPrevious,
+                    enabled = !busy,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Previous")
+                }
 
-            Spacer(Modifier.height(16.dp))
-
-            Button(
-                onClick = onPrevious,
-                enabled = !busy,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("Previous")
+                Button(
+                    onClick = onNext,
+                    enabled = !busy,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Next")
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun GroupLabel(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 8.dp),
+    )
+}
+
+/*
+ * Four buttons across a phone leaves little room for a label, so these trade
+ * the default padding for text space; "Home" still has to fit next to three
+ * single digits.
+ */
+@Composable
+private fun SlotButton(
+    label: String,
+    onClick: () -> Unit,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 12.dp),
+        modifier = modifier,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            maxLines = 1,
+        )
     }
 }
 
@@ -184,6 +258,20 @@ private fun scheduleText(schedule: DispenserProtocol.Schedule?): String {
 
 private fun slotText(slot: DispenserProtocol.Slot): String = "%02d:%02d".format(slot.hour, slot.minute)
 
+/*
+ * Where the drum is sitting. The firmware only names a slot it has established
+ * by moving there, so no slot means it genuinely does not know — freshly
+ * powered up, turned by hand, or a move that gave up part way. Saying so beats
+ * naming a slot the dispenser has not confirmed. atHome is the fallback for a
+ * firmware too old to send the slot byte.
+ */
+private fun placeText(status: DispenserProtocol.Status): String = when {
+    status.slot == DispenserProtocol.SLOT_HOME -> "at the home slot"
+    status.slot != null -> "at slot ${status.slot}"
+    status.atHome -> "at the home slot"
+    else -> "position not known"
+}
+
 private fun readyText(status: DispenserProtocol.Status?): String {
     if (status == null) {
         return "Connected"
@@ -193,13 +281,14 @@ private fun readyText(status: DispenserProtocol.Status?): String {
         return "Turning the drum"
     }
 
-    val place = if (status.atHome) "at the home slot" else "off the home slot"
+    val place = placeText(status)
 
     return when (status.lastResult) {
         DispenserProtocol.Result.NONE -> "Connected, $place"
         DispenserProtocol.Result.OK -> "Done, $place"
         DispenserProtocol.Result.TIMEOUT -> "The drum jammed, $place"
-        DispenserProtocol.Result.HOME_NOT_FOUND -> "Could not find the home slot"
+        DispenserProtocol.Result.NOT_FOUND -> "Could not find that slot"
+        DispenserProtocol.Result.NO_MAP -> "The drum needs calibrating before slots can be picked"
         DispenserProtocol.Result.FAILED -> "The last move failed, $place"
         DispenserProtocol.Result.UNKNOWN -> "Connected, $place"
     }

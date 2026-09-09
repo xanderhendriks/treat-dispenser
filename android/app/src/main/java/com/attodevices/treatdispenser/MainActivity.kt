@@ -46,6 +46,7 @@ class MainActivity : ComponentActivity() {
                         state = state,
                         onConnect = { requestPermissions.launch(REQUIRED_PERMISSIONS) },
                         onHome = model::home,
+                        onSlot = model::goToSlot,
                         onNext = model::next,
                         onPrevious = model::previous,
                         modifier = Modifier
