@@ -16,10 +16,11 @@ android {
         /*
          * Android 12 replaced the location permissions that BLE scanning used
          * to need with BLUETOOTH_SCAN and BLUETOOTH_CONNECT. Both models are
-         * handled, so the floor is only what BLE itself and adaptive icons ask
-         * for.
+         * handled, so the floor is the runtime permission model itself: the
+         * launcher icon has a pre-adaptive fallback and every newer API the
+         * client touches is version guarded.
          */
-        minSdk = 26
+        minSdk = 23
         targetSdk = 36
 
         versionCode = 1

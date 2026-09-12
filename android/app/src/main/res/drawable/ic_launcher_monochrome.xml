@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- A paw print, drawn inside the 66x66 safe zone of the 108x108 adaptive icon canvas -->
+<!--
+  The themed-icon layer. Android 13 draws this as a flat single-colour
+  silhouette, which the photographic dog head cannot survive, so the paw is
+  kept for that one job. Drawn inside the 66x66 safe zone of the 108x108
+  adaptive icon canvas.
+-->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
