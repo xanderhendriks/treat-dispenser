@@ -36,6 +36,7 @@ static scheduler_handle_t      s_schedule_handle;
 static ble_remote_handle_t     s_ble_handle;
 static gc9a01a_handle_t        s_display_handle;
 static screen_handle_t         s_screen_handle;
+static beacon_handle_t         s_beacon_handle;
 static esp_console_repl_t     *s_repl;
 
 /* i2c_scan sweeps the 7-bit addresses that are not reserved by the standard */
@@ -46,6 +47,10 @@ static esp_console_repl_t     *s_repl;
 /* dog holds the portrait up for a while; long enough to be silly, short enough not to be a nuisance */
 #define DOG_DEFAULT_SECONDS 5
 #define DOG_MAX_SECONDS     60
+
+/* light runs the attention pattern for as long as a dispensed treat does unless told otherwise */
+#define LIGHT_DEFAULT_SECONDS 300
+#define LIGHT_MAX_SECONDS     600
 
 /* hall_watch polls fast enough to catch a magnet sweeping past, and reports at a readable rate */
 #define HALL_WATCH_POLL_MS     50
@@ -174,6 +179,18 @@ typedef struct dog_args
     struct arg_end *end;
 } dog_args_t;
 
+typedef struct light_args
+{
+    struct arg_int *seconds;
+    struct arg_end *end;
+} light_args_t;
+
+typedef struct light_level_args
+{
+    struct arg_int *pct;
+    struct arg_end *end;
+} light_level_args_t;
+
 static speed_args_t          s_speed_args;
 static direction_args_t      s_direction_args;
 static play_args_t           s_play_args;
@@ -193,6 +210,8 @@ static display_backlight_args_t s_display_backlight_args;
 static display_rotation_args_t  s_display_rotation_args;
 static display_soak_args_t      s_display_soak_args;
 static dog_args_t               s_dog_args;
+static light_args_t             s_light_args;
+static light_level_args_t       s_light_level_args;
 
 static esp_err_t register_speed_command(void);
 static esp_err_t register_direction_command(void);
@@ -237,6 +256,8 @@ static esp_err_t register_display_rotation_command(void);
 static esp_err_t register_display_soak_command(void);
 static esp_err_t register_screen_command(void);
 static esp_err_t register_dog_command(void);
+static esp_err_t register_light_command(void);
+static esp_err_t register_light_level_command(void);
 
 static int cmd_speed(int argc, char **argv);
 static int cmd_direction(int argc, char **argv);
@@ -281,6 +302,8 @@ static int cmd_display_rotation(int argc, char **argv);
 static int cmd_display_soak(int argc, char **argv);
 static int cmd_screen(int argc, char **argv);
 static int cmd_dog(int argc, char **argv);
+static int cmd_light(int argc, char **argv);
+static int cmd_light_level(int argc, char **argv);
 
 static void        print_hall_reading(const drv5055_reading_t *reading);
 static void        print_supply_reading(const vsense_reading_t *reading);
@@ -297,11 +320,13 @@ esp_err_t console_start(i2c_master_bus_handle_t i2c_bus, drv8871_handle_t motor_
                         rv3028_handle_t rtc_handle, ch224a_handle_t pd_handle, drv5055_handle_t hall_handle,
                         vsense_handle_t supply_handle, dispenser_handle_t drum_handle,
                         scheduler_handle_t schedule_handle, ble_remote_handle_t ble_handle,
-                        gc9a01a_handle_t display_handle, screen_handle_t screen_handle)
+                        gc9a01a_handle_t display_handle, screen_handle_t screen_handle, beacon_handle_t beacon_handle)
 {
     esp_err_t err;
 
-    /* rtc_handle, pd_handle, schedule_handle, ble_handle and display_handle may be NULL when that part is unavailable
+    /*
+     * rtc_handle, pd_handle, schedule_handle, ble_handle, display_handle, screen_handle and beacon_handle may be NULL
+     * when that part is unavailable
      */
     if (i2c_bus == NULL || motor_handle == NULL || audio_handle == NULL || hall_handle == NULL ||
         supply_handle == NULL || drum_handle == NULL)
@@ -321,6 +346,7 @@ esp_err_t console_start(i2c_master_bus_handle_t i2c_bus, drv8871_handle_t motor_
     s_ble_handle      = ble_handle;
     s_display_handle  = display_handle;
     s_screen_handle   = screen_handle;
+    s_beacon_handle   = beacon_handle;
 
     esp_console_repl_config_t repl_config = ESP_CONSOLE_REPL_CONFIG_DEFAULT();
     repl_config.prompt                    = "treat_dispenser>";
@@ -635,6 +661,20 @@ esp_err_t console_start(i2c_master_bus_handle_t i2c_bus, drv8871_handle_t motor_
     if (err != ESP_OK)
     {
         ESP_LOGE(TAG, "Failed to register dog command (%s)", esp_err_to_name(err));
+        return err;
+    }
+
+    err = register_light_command();
+    if (err != ESP_OK)
+    {
+        ESP_LOGE(TAG, "Failed to register light command (%s)", esp_err_to_name(err));
+        return err;
+    }
+
+    err = register_light_level_command();
+    if (err != ESP_OK)
+    {
+        ESP_LOGE(TAG, "Failed to register light_level command (%s)", esp_err_to_name(err));
         return err;
     }
 
@@ -1896,9 +1936,9 @@ static int cmd_dispense_speed(int argc, char **argv)
 
 static int cmd_schedule(int argc, char **argv)
 {
-    const scheduler_slot_t *slots      = NULL;
-    size_t                  slot_count = 0;
-    scheduler_slot_t        next;
+    scheduler_slot_t slots[SCHEDULER_MAX_SLOTS];
+    size_t           slot_count = 0;
+    scheduler_slot_t next;
 
     if (s_schedule_handle == NULL)
     {
@@ -1906,7 +1946,7 @@ static int cmd_schedule(int argc, char **argv)
         return 1;
     }
 
-    scheduler_get_slots(s_schedule_handle, &slots, &slot_count);
+    scheduler_get_slots(s_schedule_handle, slots, SCHEDULER_MAX_SLOTS, &slot_count);
 
     printf("Dispensing at");
     for (size_t i = 0; i < slot_count; i++)
@@ -2847,5 +2887,120 @@ static int cmd_dog(int argc, char **argv)
         printf("Dog up for %d seconds\n", seconds);
     }
 
+    return 0;
+}
+
+static esp_err_t register_light_command(void)
+{
+    s_light_args.seconds = arg_int0(NULL, NULL, "<seconds>", "How long to keep it up, 0 to take it down");
+    s_light_args.end     = arg_end(1);
+
+    const esp_console_cmd_t cmd = {
+        .command  = "light",
+        .help     = "Run the attention light pattern, the same as a dispensed treat does",
+        .hint     = NULL,
+        .func     = &cmd_light,
+        .argtable = &s_light_args,
+    };
+
+    return esp_console_cmd_register(&cmd);
+}
+
+static esp_err_t register_light_level_command(void)
+{
+    s_light_level_args.pct = arg_int1(NULL, NULL, "<0-100>", "Steady brightness to hold, for checking the wiring");
+    s_light_level_args.end = arg_end(1);
+
+    const esp_console_cmd_t cmd = {
+        .command  = "light_level",
+        .help     = "Hold the attention light at a steady brightness until light 0",
+        .hint     = NULL,
+        .func     = &cmd_light_level,
+        .argtable = &s_light_level_args,
+    };
+
+    return esp_console_cmd_register(&cmd);
+}
+
+static int cmd_light(int argc, char **argv)
+{
+    esp_err_t err;
+
+    if (s_beacon_handle == NULL)
+    {
+        printf("No attention light, see the boot log for the reason\n");
+        return 1;
+    }
+
+    int nerrors = arg_parse(argc, argv, (void **) &s_light_args);
+    if (nerrors != 0)
+    {
+        arg_print_errors(stderr, s_light_args.end, argv[0]);
+        return 1;
+    }
+
+    int seconds = s_light_args.seconds->count > 0 ? s_light_args.seconds->ival[0] : LIGHT_DEFAULT_SECONDS;
+    if (seconds < 0 || seconds > LIGHT_MAX_SECONDS)
+    {
+        printf("Run time is 0 to %d seconds\n", LIGHT_MAX_SECONDS);
+        return 1;
+    }
+
+    if (seconds == 0)
+    {
+        err = beacon_stop(s_beacon_handle);
+        if (err != ESP_OK)
+        {
+            printf("Failed to take the light down (%s)\n", esp_err_to_name(err));
+            return 1;
+        }
+
+        printf("Light going down\n");
+        return 0;
+    }
+
+    err = beacon_start(s_beacon_handle, (uint32_t) seconds * 1000);
+    if (err != ESP_OK)
+    {
+        printf("Failed to start the light (%s)\n", esp_err_to_name(err));
+        return 1;
+    }
+
+    printf("Light up for %d seconds\n", seconds);
+    return 0;
+}
+
+static int cmd_light_level(int argc, char **argv)
+{
+    esp_err_t err;
+
+    if (s_beacon_handle == NULL)
+    {
+        printf("No attention light, see the boot log for the reason\n");
+        return 1;
+    }
+
+    int nerrors = arg_parse(argc, argv, (void **) &s_light_level_args);
+    if (nerrors != 0)
+    {
+        arg_print_errors(stderr, s_light_level_args.end, argv[0]);
+        return 1;
+    }
+
+    int pct = s_light_level_args.pct->ival[0];
+    if (pct < 0 || pct > 100)
+    {
+        printf("Brightness is 0 to 100 percent\n");
+        return 1;
+    }
+
+    err = beacon_set_level(s_beacon_handle, (uint32_t) pct);
+    if (err != ESP_OK)
+    {
+        printf("Failed to set the light (%s)\n", esp_err_to_name(err));
+        return 1;
+    }
+
+    printf("Light held at %d%%\n", pct);
     return 0;
 }

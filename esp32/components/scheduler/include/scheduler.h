@@ -15,6 +15,9 @@ extern "C"
 
     typedef struct scheduler_t *scheduler_handle_t;
 
+/* Most dispense times a schedule can hold */
+#define SCHEDULER_MAX_SLOTS 24
+
     typedef struct
     {
         uint8_t hour;   /* 0-23 */
@@ -75,17 +78,32 @@ extern "C"
     esp_err_t scheduler_get_next_slot(scheduler_handle_t handle, scheduler_slot_t *out_slot);
 
     /**
-     * Get the configured schedule.
+     * Copy out the schedule.
      *
-     * The returned pointer stays valid for as long as the handle does.
+     * A copy rather than a pointer, because scheduler_set_slots() can change it
+     * from another task at any time.
      *
      * @param handle Scheduler handle.
-     * @param out_slots Receives a pointer to the slot list, may be NULL.
-     * @param out_slot_count Receives the number of slots, may be NULL.
+     * @param out_slots Receives up to max_slots slots, may be NULL when
+     *                  max_slots is 0.
+     * @param max_slots Room in out_slots.
+     * @param out_slot_count Receives how many slots the schedule has, which can
+     *                       be more than were copied; may be NULL.
      * @return ESP_OK on success.
      */
-    esp_err_t scheduler_get_slots(scheduler_handle_t handle, const scheduler_slot_t **out_slots,
+    esp_err_t scheduler_get_slots(scheduler_handle_t handle, scheduler_slot_t *out_slots, size_t max_slots,
                                   size_t *out_slot_count);
+
+    /**
+     * Replace the schedule and re-arm the alarm for the next of the new slots.
+     *
+     * @param handle Scheduler handle.
+     * @param slots New dispense times, in ascending order.
+     * @param slot_count Number of entries in slots, 1 to SCHEDULER_MAX_SLOTS.
+     * @return ESP_OK on success, ESP_ERR_INVALID_ARG for an empty, out of range
+     *         or unordered list, or an error from the RTC driver.
+     */
+    esp_err_t scheduler_set_slots(scheduler_handle_t handle, const scheduler_slot_t *slots, size_t slot_count);
 
 #ifdef __cplusplus
 }

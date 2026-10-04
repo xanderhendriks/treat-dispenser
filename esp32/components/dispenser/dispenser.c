@@ -5,6 +5,7 @@
 
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "nvs.h"
 
@@ -105,9 +106,22 @@ typedef struct dispenser_t
     dispenser_move_cb_t move_cb;
     void               *move_cb_ctx;
 
+    dispenser_attention_cb_t attention_cb;
+    void                    *attention_cb_ctx;
+
+    /* Changed from the phone while a move may be reading them, hence the lock */
     dispenser_chime_t home_chime;
     dispenser_chime_t advance_chime;
     dispenser_chime_t retreat_chime;
+    portMUX_TYPE      chime_lock;
+
+    /*
+     * Held for the whole of every move, so that two tasks asking at once take
+     * turns rather than driving the motor against each other, and so that a
+     * firmware update can keep the drum still while it writes flash.
+     * Recursive because a held drum can still be moved by its holder.
+     */
+    SemaphoreHandle_t move_lock;
 
     drv8871_direction_t direction;
     uint32_t            speed_pct;
@@ -141,6 +155,8 @@ static esp_err_t dispenser_seek(dispenser_ctx_t *ctx, dispenser_move_t move, int
                                 dispenser_result_t *out_result);
 static void      dispenser_play_chime(dispenser_ctx_t *ctx, const dispenser_chime_t *chime);
 static void      dispenser_notify_move(dispenser_ctx_t *ctx, bool moving);
+static void      dispenser_notify_attention(dispenser_ctx_t *ctx, dispenser_attention_t attention);
+static void      dispenser_hush(dispenser_ctx_t *ctx);
 
 static const dispenser_chime_t *dispenser_move_chime(const dispenser_ctx_t *ctx, dispenser_move_t move);
 static drv8871_direction_t      dispenser_move_direction(const dispenser_ctx_t *ctx, dispenser_move_t move);
@@ -166,6 +182,14 @@ static esp_err_t dispenser_activate_map(dispenser_ctx_t *ctx, const int32_t *lev
                                         dispenser_cal_result_t *result);
 static esp_err_t dispenser_save_map(dispenser_ctx_t *ctx);
 static esp_err_t dispenser_load_map(dispenser_ctx_t *ctx);
+
+static esp_err_t dispenser_move_unlocked(dispenser_handle_t handle, dispenser_move_t move,
+                                         const dispenser_chime_t *chime, dispenser_result_t *out_result);
+static esp_err_t dispenser_go_to_slot_unlocked(dispenser_handle_t handle, int slot, const dispenser_chime_t *chime,
+                                               dispenser_result_t *out_result);
+static esp_err_t dispenser_calibrate_unlocked(dispenser_handle_t handle, const dispenser_cal_config_t *config,
+                                              dispenser_cal_result_t *out_result);
+static esp_err_t dispenser_find_position_unlocked(dispenser_handle_t handle, dispenser_result_t *out_result);
 
 esp_err_t dispenser_init(const dispenser_config_t *config, dispenser_handle_t *out_handle)
 {
@@ -200,6 +224,7 @@ esp_err_t dispenser_init(const dispenser_config_t *config, dispenser_handle_t *o
     ctx->home_chime       = config->home_chime;
     ctx->advance_chime    = config->advance_chime;
     ctx->retreat_chime    = config->retreat_chime;
+    ctx->chime_lock       = (portMUX_TYPE) portMUX_INITIALIZER_UNLOCKED;
     ctx->direction        = config->direction;
     ctx->speed_pct        = config->travel_speed_pct ? config->travel_speed_pct : DISPENSER_DEFAULT_SPEED_PCT;
     ctx->poll_interval_ms = config->poll_interval_ms ? config->poll_interval_ms : DISPENSER_DEFAULT_POLL_MS;
@@ -208,6 +233,13 @@ esp_err_t dispenser_init(const dispenser_config_t *config, dispenser_handle_t *o
 
     /* calloc left this 0, which is the home slot rather than "nowhere known" */
     ctx->cal_parked_slot = DISPENSER_SLOT_NONE;
+
+    ctx->move_lock = xSemaphoreCreateRecursiveMutex();
+    if (!ctx->move_lock)
+    {
+        free(ctx);
+        return ESP_ERR_NO_MEM;
+    }
 
     err = dispenser_load_map(ctx);
     if (err == ESP_OK)
@@ -233,6 +265,90 @@ esp_err_t dispenser_init(const dispenser_config_t *config, dispenser_handle_t *o
     return ESP_OK;
 }
 
+esp_err_t dispenser_hold(dispenser_handle_t handle, uint32_t timeout_ms)
+{
+    if (!handle)
+    {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    if (xSemaphoreTakeRecursive(handle->move_lock, pdMS_TO_TICKS(timeout_ms)) != pdTRUE)
+    {
+        return ESP_ERR_TIMEOUT;
+    }
+
+    return ESP_OK;
+}
+
+esp_err_t dispenser_release(dispenser_handle_t handle)
+{
+    if (!handle)
+    {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    return xSemaphoreGiveRecursive(handle->move_lock) == pdTRUE ? ESP_OK : ESP_ERR_INVALID_STATE;
+}
+
+esp_err_t dispenser_move(dispenser_handle_t handle, dispenser_move_t move, const dispenser_chime_t *chime,
+                         dispenser_result_t *out_result)
+{
+    if (!handle)
+    {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    xSemaphoreTakeRecursive(handle->move_lock, portMAX_DELAY);
+    esp_err_t err = dispenser_move_unlocked(handle, move, chime, out_result);
+    xSemaphoreGiveRecursive(handle->move_lock);
+
+    return err;
+}
+
+esp_err_t dispenser_go_to_slot(dispenser_handle_t handle, int slot, const dispenser_chime_t *chime,
+                               dispenser_result_t *out_result)
+{
+    if (!handle)
+    {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    xSemaphoreTakeRecursive(handle->move_lock, portMAX_DELAY);
+    esp_err_t err = dispenser_go_to_slot_unlocked(handle, slot, chime, out_result);
+    xSemaphoreGiveRecursive(handle->move_lock);
+
+    return err;
+}
+
+esp_err_t dispenser_calibrate(dispenser_handle_t handle, const dispenser_cal_config_t *config,
+                              dispenser_cal_result_t *out_result)
+{
+    if (!handle)
+    {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    xSemaphoreTakeRecursive(handle->move_lock, portMAX_DELAY);
+    esp_err_t err = dispenser_calibrate_unlocked(handle, config, out_result);
+    xSemaphoreGiveRecursive(handle->move_lock);
+
+    return err;
+}
+
+esp_err_t dispenser_find_position(dispenser_handle_t handle, dispenser_result_t *out_result)
+{
+    if (!handle)
+    {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    xSemaphoreTakeRecursive(handle->move_lock, portMAX_DELAY);
+    esp_err_t err = dispenser_find_position_unlocked(handle, out_result);
+    xSemaphoreGiveRecursive(handle->move_lock);
+
+    return err;
+}
+
 esp_err_t dispenser_home(dispenser_handle_t handle, dispenser_result_t *out_result)
 {
     return dispenser_move(handle, DISPENSER_MOVE_HOME, NULL, out_result);
@@ -248,8 +364,8 @@ esp_err_t dispenser_retreat(dispenser_handle_t handle, dispenser_result_t *out_r
     return dispenser_move(handle, DISPENSER_MOVE_RETREAT, NULL, out_result);
 }
 
-esp_err_t dispenser_move(dispenser_handle_t handle, dispenser_move_t move, const dispenser_chime_t *chime,
-                         dispenser_result_t *out_result)
+static esp_err_t dispenser_move_unlocked(dispenser_handle_t handle, dispenser_move_t move,
+                                         const dispenser_chime_t *chime, dispenser_result_t *out_result)
 {
     esp_err_t err;
 
@@ -263,6 +379,7 @@ esp_err_t dispenser_move(dispenser_handle_t handle, dispenser_move_t move, const
         return ESP_ERR_INVALID_ARG;
     }
 
+    dispenser_hush(handle);
     dispenser_notify_move(handle, true);
 
     /* Homing hunts for slot 0; a plain advance or retreat takes whatever comes next */
@@ -271,6 +388,16 @@ esp_err_t dispenser_move(dispenser_handle_t handle, dispenser_move_t move, const
     if (err == ESP_OK)
     {
         dispenser_play_chime(handle, chime ? chime : dispenser_move_chime(handle, move));
+
+        /*
+         * Only an advance gives anything out; home and retreat turn the drum
+         * but feed nobody. A caller that brought its own chime is announcing
+         * the move itself, which means somebody is standing at the dispenser
+         * already and the treat needs no calling attention to.
+         */
+        dispenser_notify_attention(handle, (move == DISPENSER_MOVE_ADVANCE && !chime)
+                                               ? DISPENSER_ATTENTION_ATTRACT
+                                               : DISPENSER_ATTENTION_ACKNOWLEDGE);
     }
 
     /* Told on every path, including a jam, so that nothing is left waiting on a move that failed */
@@ -279,8 +406,8 @@ esp_err_t dispenser_move(dispenser_handle_t handle, dispenser_move_t move, const
     return err;
 }
 
-esp_err_t dispenser_go_to_slot(dispenser_handle_t handle, int slot, const dispenser_chime_t *chime,
-                               dispenser_result_t *out_result)
+static esp_err_t dispenser_go_to_slot_unlocked(dispenser_handle_t handle, int slot, const dispenser_chime_t *chime,
+                                               dispenser_result_t *out_result)
 {
     esp_err_t err;
 
@@ -305,12 +432,14 @@ esp_err_t dispenser_go_to_slot(dispenser_handle_t handle, int slot, const dispen
      */
     ESP_LOGI(TAG, "Going to slot %d, turning on", slot);
 
+    dispenser_hush(handle);
     dispenser_notify_move(handle, true);
 
     err = dispenser_seek(handle, DISPENSER_MOVE_ADVANCE, slot, out_result);
     if (err == ESP_OK)
     {
         dispenser_play_chime(handle, chime ? chime : dispenser_move_chime(handle, DISPENSER_MOVE_ADVANCE));
+        dispenser_notify_attention(handle, chime ? DISPENSER_ATTENTION_ACKNOWLEDGE : DISPENSER_ATTENTION_ATTRACT);
     }
 
     dispenser_notify_move(handle, false);
@@ -338,6 +467,27 @@ esp_err_t dispenser_is_home(dispenser_handle_t handle, bool *out_home)
     return ESP_OK;
 }
 
+esp_err_t dispenser_set_chime(dispenser_handle_t handle, dispenser_move_t move, const dispenser_chime_t *chime)
+{
+    if (!handle || !chime)
+    {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    if (move != DISPENSER_MOVE_HOME && move != DISPENSER_MOVE_ADVANCE && move != DISPENSER_MOVE_RETREAT)
+    {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    dispenser_chime_t *target = (dispenser_chime_t *) dispenser_move_chime(handle, move);
+
+    taskENTER_CRITICAL(&handle->chime_lock);
+    *target = *chime;
+    taskEXIT_CRITICAL(&handle->chime_lock);
+
+    return ESP_OK;
+}
+
 esp_err_t dispenser_set_travel_speed(dispenser_handle_t handle, uint32_t speed_pct)
 {
     if (!handle || speed_pct == 0 || speed_pct > DISPENSER_MAX_SPEED_PCT)
@@ -360,8 +510,8 @@ esp_err_t dispenser_get_travel_speed(dispenser_handle_t handle, uint32_t *out_sp
     return ESP_OK;
 }
 
-esp_err_t dispenser_calibrate(dispenser_handle_t handle, const dispenser_cal_config_t *config,
-                              dispenser_cal_result_t *out_result)
+static esp_err_t dispenser_calibrate_unlocked(dispenser_handle_t handle, const dispenser_cal_config_t *config,
+                                              dispenser_cal_result_t *out_result)
 {
     dispenser_cal_config_t cfg = {0};
     dispenser_cal_result_t result;
@@ -556,7 +706,7 @@ bool dispenser_is_calibrated(dispenser_handle_t handle)
     return handle && handle->cal_valid;
 }
 
-esp_err_t dispenser_find_position(dispenser_handle_t handle, dispenser_result_t *out_result)
+static esp_err_t dispenser_find_position_unlocked(dispenser_handle_t handle, dispenser_result_t *out_result)
 {
     esp_err_t         err;
     drv5055_reading_t reading;
@@ -660,14 +810,20 @@ esp_err_t dispenser_classify_field(dispenser_handle_t handle, int32_t field_ut, 
  */
 static void dispenser_play_chime(dispenser_ctx_t *ctx, const dispenser_chime_t *chime)
 {
-    esp_err_t err;
+    esp_err_t         err;
+    dispenser_chime_t copy;
 
-    if (!ctx->audio || chime->repeat_count == 0)
+    /* One of the configured chimes can be rewritten from another task while this reads it */
+    taskENTER_CRITICAL(&ctx->chime_lock);
+    copy = *chime;
+    taskEXIT_CRITICAL(&ctx->chime_lock);
+
+    if (!ctx->audio || copy.repeat_count == 0)
     {
         return;
     }
 
-    err = max98357a_play(ctx->audio, chime->melody, chime->repeat_count, chime->volume_pct);
+    err = max98357a_play(ctx->audio, copy.melody, copy.repeat_count, copy.volume_pct);
     if (err != ESP_OK)
     {
         ESP_LOGW(TAG, "Failed to play the chime (%s)", esp_err_to_name(err));
@@ -693,6 +849,43 @@ static void dispenser_notify_move(dispenser_ctx_t *ctx, bool moving)
     {
         ctx->move_cb(moving, ctx->move_cb_ctx);
     }
+}
+
+esp_err_t dispenser_set_attention_observer(dispenser_handle_t handle, dispenser_attention_cb_t callback, void *ctx)
+{
+    if (!handle)
+    {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    handle->attention_cb     = callback;
+    handle->attention_cb_ctx = ctx;
+
+    return ESP_OK;
+}
+
+static void dispenser_notify_attention(dispenser_ctx_t *ctx, dispenser_attention_t attention)
+{
+    if (ctx->attention_cb)
+    {
+        ctx->attention_cb(ctx->attention_cb_ctx, attention);
+    }
+}
+
+/*
+ * Whoever the last treat was calling has turned up, or somebody else has: a new
+ * command is reason enough to stop calling. The tune and the light both outlive
+ * the move that started them, so they are cut here, before the drum turns,
+ * rather than left running over the top of the next one.
+ */
+static void dispenser_hush(dispenser_ctx_t *ctx)
+{
+    if (ctx->audio)
+    {
+        max98357a_stop(ctx->audio);
+    }
+
+    dispenser_notify_attention(ctx, DISPENSER_ATTENTION_STAND_DOWN);
 }
 
 static const dispenser_chime_t *dispenser_move_chime(const dispenser_ctx_t *ctx, dispenser_move_t move)

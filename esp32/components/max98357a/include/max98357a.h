@@ -17,6 +17,10 @@ extern "C"
     {
         MAX98357A_MELODY_FOR_THE_LONGEST_TIME = 0,
         MAX98357A_MELODY_TADA                 = 1,
+        MAX98357A_MELODY_CLAP                 = 2,
+        MAX98357A_MELODY_SQUEAK               = 3,
+        MAX98357A_MELODY_WHISTLE              = 4,
+        MAX98357A_MELODY_WHOOP                = 5,
         MAX98357A_MELODY_COUNT,
     } max98357a_melody_t;
 

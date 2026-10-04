@@ -38,3 +38,10 @@ CONFIG_BT_NIMBLE_MAX_BONDS=8
 # this controller, it is always offered and negotiated per connection.
 CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=517
 CONFIG_BT_NIMBLE_LL_CFG_FEAT_LE_2M_PHY=y
+
+# Firmware updates arrive over BLE into the other OTA slot. A new image boots
+# on trial and is kept once a phone has connected to it over an encrypted
+# link; a reset before that, a crash on the way up included, rolls back to the
+# image that installed it. This lives in the bootloader, which an OTA update
+# cannot replace, so a board only gains it from a serial flash.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y

@@ -1,8 +1,10 @@
 #include "ble_remote.h"
 
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "ble_remote_ota.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -56,6 +58,10 @@ void ble_store_config_init(void);
 /* Header of the schedule payload: slot count, then the hour and minute the alarm is armed for */
 #define BLE_REMOTE_SCHEDULE_HEADER 3
 
+/* Largest link layer packet, and the airtime it takes on the 1M PHY, which is the ceiling either PHY needs */
+#define BLE_REMOTE_LL_OCTETS  251
+#define BLE_REMOTE_LL_TIME_US 2120
+
 /* Stands in for the next hour and minute when there is no schedule to be armed for */
 #define BLE_REMOTE_SLOT_NONE 0xff
 
@@ -63,9 +69,14 @@ void ble_store_config_init(void);
  * One random base UUID with the last byte identifying the service and its
  * characteristics, so the whole family is recognizable in a scanner:
  *
- *   service ffc50e4e-afd5-4edd-86a1-b41c94120001
- *   command ffc50e4e-afd5-4edd-86a1-b41c94120002
- *   status  ffc50e4e-afd5-4edd-86a1-b41c94120003
+ *   service  ffc50e4e-afd5-4edd-86a1-b41c94120001
+ *   command  ffc50e4e-afd5-4edd-86a1-b41c94120002
+ *   status   ffc50e4e-afd5-4edd-86a1-b41c94120003
+ *   time     ffc50e4e-afd5-4edd-86a1-b41c94120004
+ *   schedule ffc50e4e-afd5-4edd-86a1-b41c94120005
+ *   settings ffc50e4e-afd5-4edd-86a1-b41c94120006
+ *   update   ffc50e4e-afd5-4edd-86a1-b41c94120007 (control)
+ *   image    ffc50e4e-afd5-4edd-86a1-b41c94120008 (data)
  */
 #define BLE_REMOTE_UUID128(last_byte)                                                                               \
     BLE_UUID128_INIT(last_byte, 0x00, 0x12, 0x94, 0x1c, 0xb4, 0xa1, 0x86, 0xdd, 0x4e, 0xd5, 0xaf, 0x4e, 0x0e, 0xc5, \
@@ -99,12 +110,32 @@ typedef struct __attribute__((packed))
     uint8_t  second;
 } ble_remote_time_payload_t;
 
+/*
+ * The settings characteristic, read and written whole. Fixed fields first and
+ * the feeding times last, so the count says how long the tail is; three times
+ * make thirteen bytes, inside the twenty a default ATT MTU allows a write.
+ */
+typedef struct __attribute__((packed))
+{
+    uint8_t version;                                /* BLE_REMOTE_SETTINGS_VERSION */
+    uint8_t flags;                                  /* BLE_REMOTE_SETTINGS_LIGHT_ON */
+    uint8_t light_brightness_pct;                   /* 1-100 */
+    uint8_t melody;                                 /* max98357a_melody_t, or SETTINGS_MELODY_NONE for silence */
+    uint8_t melody_repeats;                         /* 1 to SETTINGS_MAX_MELODY_REPEATS */
+    uint8_t melody_volume_pct;                      /* 0-100 */
+    uint8_t feed_time_count;                        /* 1 to SETTINGS_MAX_FEED_TIMES */
+    uint8_t feed_times[SETTINGS_MAX_FEED_TIMES][2]; /* hour and minute, first feed_time_count used */
+} ble_remote_settings_payload_t;
+
+#define BLE_REMOTE_SETTINGS_HEADER offsetof(ble_remote_settings_payload_t, feed_times)
+
 typedef struct ble_remote_t
 {
     dispenser_handle_t drum;
     dispenser_chime_t  remote_chime;
     rv3028_handle_t    rtc;
     scheduler_handle_t schedule;
+    settings_handle_t  settings;
 
     char     device_name[32];
     uint32_t pairing_window_ms;
@@ -141,6 +172,9 @@ static const ble_uuid128_t ble_remote_command_uuid  = BLE_REMOTE_UUID128(0x02);
 static const ble_uuid128_t ble_remote_status_uuid   = BLE_REMOTE_UUID128(0x03);
 static const ble_uuid128_t ble_remote_time_uuid     = BLE_REMOTE_UUID128(0x04);
 static const ble_uuid128_t ble_remote_schedule_uuid = BLE_REMOTE_UUID128(0x05);
+static const ble_uuid128_t ble_remote_settings_uuid = BLE_REMOTE_UUID128(0x06);
+static const ble_uuid128_t ble_remote_update_uuid   = BLE_REMOTE_UUID128(0x07);
+static const ble_uuid128_t ble_remote_image_uuid    = BLE_REMOTE_UUID128(0x08);
 
 static void ble_remote_host_task(void *arg);
 static void ble_remote_worker_task(void *arg);
@@ -148,6 +182,8 @@ static void ble_remote_on_sync(void);
 static void ble_remote_on_reset(int reason);
 static void ble_remote_advertise(void);
 static int  ble_remote_gap_event(struct ble_gap_event *event, void *arg);
+static void ble_remote_on_encrypted(uint16_t conn_handle);
+static void ble_remote_forget_service_changed(void);
 static int  ble_remote_command_access(uint16_t conn_handle, uint16_t attr_handle, struct ble_gatt_access_ctxt *ctxt,
                                       void *arg);
 static int  ble_remote_status_access(uint16_t conn_handle, uint16_t attr_handle, struct ble_gatt_access_ctxt *ctxt,
@@ -156,6 +192,12 @@ static int  ble_remote_time_access(uint16_t conn_handle, uint16_t attr_handle, s
                                    void *arg);
 static int  ble_remote_schedule_access(uint16_t conn_handle, uint16_t attr_handle, struct ble_gatt_access_ctxt *ctxt,
                                        void *arg);
+static int  ble_remote_settings_access(uint16_t conn_handle, uint16_t attr_handle, struct ble_gatt_access_ctxt *ctxt,
+                                       void *arg);
+static int  ble_remote_read_time(ble_remote_ctx_t *ctx, struct ble_gatt_access_ctxt *ctxt);
+static int  ble_remote_write_time(ble_remote_ctx_t *ctx, struct ble_gatt_access_ctxt *ctxt);
+static int  ble_remote_read_settings(ble_remote_ctx_t *ctx, struct ble_gatt_access_ctxt *ctxt);
+static int  ble_remote_write_settings(ble_remote_ctx_t *ctx, struct ble_gatt_access_ctxt *ctxt);
 static esp_err_t ble_remote_register_services(void);
 static void      ble_remote_pairing_expired(void *arg);
 static void      ble_remote_encrypt_expired(void *arg);
@@ -182,17 +224,36 @@ static struct ble_gatt_chr_def ble_remote_characteristics[] = {
     {
         /*
          * Read on demand rather than notified: the clock and the schedule only
-         * change when somebody sets them, which is not something that happens
-         * over this link.
+         * change when somebody sets them, and the phone that set them reads
+         * them back itself. Writing the time is how the phone sets the clock.
          */
         .uuid      = &ble_remote_time_uuid.u,
         .access_cb = ble_remote_time_access,
-        .flags     = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC,
+        .flags     = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC | BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC,
     },
     {
         .uuid      = &ble_remote_schedule_uuid.u,
         .access_cb = ble_remote_schedule_access,
         .flags     = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC,
+    },
+    {
+        .uuid      = &ble_remote_settings_uuid.u,
+        .access_cb = ble_remote_settings_access,
+        .flags     = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC | BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC,
+    },
+    {
+        /* Firmware update, see ble_remote_ota.c */
+        .uuid       = &ble_remote_update_uuid.u,
+        .access_cb  = ble_remote_ota_control_access,
+        .val_handle = &ble_remote_ota_control_val_handle,
+        .flags      = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC | BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC |
+                 BLE_GATT_CHR_F_NOTIFY,
+    },
+    {
+        /* Write commands only: a response per packet would cost a connection event each */
+        .uuid      = &ble_remote_image_uuid.u,
+        .access_cb = ble_remote_ota_data_access,
+        .flags     = BLE_GATT_CHR_F_WRITE_NO_RSP | BLE_GATT_CHR_F_WRITE_ENC,
     },
     {
         0,
@@ -237,6 +298,7 @@ esp_err_t ble_remote_start(const ble_remote_config_t *config, ble_remote_handle_
     ctx->remote_chime      = config->remote_chime;
     ctx->rtc               = config->rtc_handle;
     ctx->schedule          = config->schedule_handle;
+    ctx->settings          = config->settings_handle;
     ctx->pairing_window_ms = config->pairing_window_ms ? config->pairing_window_ms : BLE_REMOTE_DEFAULT_PAIRING_MS;
     ctx->conn_handle       = BLE_HS_CONN_HANDLE_NONE;
     ctx->state             = BLE_REMOTE_STATE_IDLE;
@@ -276,6 +338,13 @@ esp_err_t ble_remote_start(const ble_remote_config_t *config, ble_remote_handle_
     if (err != ESP_OK)
     {
         ESP_LOGE(TAG, "Failed to create the encryption timer (%s)", esp_err_to_name(err));
+        goto fail;
+    }
+
+    err = ble_remote_ota_init(ctx->drum);
+    if (err != ESP_OK)
+    {
+        ESP_LOGE(TAG, "Failed to set up firmware updates (%s)", esp_err_to_name(err));
         goto fail;
     }
 
@@ -501,6 +570,8 @@ static void ble_remote_on_sync(void)
         return;
     }
 
+    ble_remote_forget_service_changed();
+
     ble_remote_advertise();
 }
 
@@ -584,6 +655,13 @@ static int ble_remote_gap_event(struct ble_gap_event *event, void *arg)
 
             ESP_LOGI(TAG, "Connected, handle %u", (unsigned) event->connect.conn_handle);
 
+            ble_remote_ota_set_link(event->connect.conn_handle);
+
+            if (desc.sec_state.encrypted)
+            {
+                ble_remote_on_encrypted(event->connect.conn_handle);
+            }
+
             /*
              * Whether the phone belongs here is answered by whether the link
              * encrypts, not by the address it arrives on. Matching the peer
@@ -622,6 +700,8 @@ static int ble_remote_gap_event(struct ble_gap_event *event, void *arg)
             ctx->notify_enabled = false;
             xSemaphoreGive(ctx->lock);
 
+            ble_remote_ota_set_link(BLE_HS_CONN_HANDLE_NONE);
+
             ble_remote_advertise();
             break;
 
@@ -632,13 +712,14 @@ static int ble_remote_gap_event(struct ble_gap_event *event, void *arg)
                 ctx->encrypted = desc.sec_state.encrypted;
                 xSemaphoreGive(ctx->lock);
 
+                ESP_LOGI(TAG, "Link %s, bonded=%d, status=%d", desc.sec_state.encrypted ? "encrypted" : "not encrypted",
+                         desc.sec_state.bonded, event->enc_change.status);
+
                 if (desc.sec_state.encrypted)
                 {
                     esp_timer_stop(ctx->encrypt_timer);
+                    ble_remote_on_encrypted(event->enc_change.conn_handle);
                 }
-
-                ESP_LOGI(TAG, "Link %s, bonded=%d", desc.sec_state.encrypted ? "encrypted" : "not encrypted",
-                         desc.sec_state.bonded);
             }
             break;
 
@@ -651,6 +732,14 @@ static int ble_remote_gap_event(struct ble_gap_event *event, void *arg)
 
                 ESP_LOGI(TAG, "Status notifications %s", event->subscribe.cur_notify ? "on" : "off");
             }
+            else if (event->subscribe.attr_handle == ble_remote_ota_control_val_handle)
+            {
+                ble_remote_ota_set_notify(event->subscribe.cur_notify);
+            }
+            break;
+
+        case BLE_GAP_EVENT_PHY_UPDATE_COMPLETE:
+            ESP_LOGI(TAG, "PHY is %s", event->phy_updated.tx_phy == BLE_GAP_LE_PHY_2M ? "2M" : "1M or coded");
             break;
 
         case BLE_GAP_EVENT_MTU:
@@ -719,7 +808,8 @@ static int ble_remote_command_access(uint16_t conn_handle, uint16_t attr_handle,
     }
 
     if (opcode != BLE_REMOTE_COMMAND_HOME && opcode != BLE_REMOTE_COMMAND_ADVANCE &&
-        opcode != BLE_REMOTE_COMMAND_RETREAT && !ble_remote_is_slot_command(opcode))
+        opcode != BLE_REMOTE_COMMAND_RETREAT && opcode != BLE_REMOTE_COMMAND_DISPENSE &&
+        !ble_remote_is_slot_command(opcode))
     {
         ESP_LOGW(TAG, "Unknown command 0x%02x", opcode);
         return BLE_ATT_ERR_UNLIKELY;
@@ -759,23 +849,32 @@ static int ble_remote_status_access(uint16_t conn_handle, uint16_t attr_handle, 
     return 0;
 }
 
+static int ble_remote_time_access(uint16_t conn_handle, uint16_t attr_handle, struct ble_gatt_access_ctxt *ctxt,
+                                  void *arg)
+{
+    switch (ctxt->op)
+    {
+        case BLE_GATT_ACCESS_OP_READ_CHR:
+            return ble_remote_read_time(s_ctx, ctxt);
+
+        case BLE_GATT_ACCESS_OP_WRITE_CHR:
+            return ble_remote_write_time(s_ctx, ctxt);
+
+        default:
+            return BLE_ATT_ERR_UNLIKELY;
+    }
+}
+
 /*
  * The RV-3028 keeps plain wall clock time with no timezone attached, so the
  * fields go out exactly as it reports them and the phone shows them as they
  * are. Reporting the flags separately lets the app tell a board with no clock
  * apart from one whose clock has never been set.
  */
-static int ble_remote_time_access(uint16_t conn_handle, uint16_t attr_handle, struct ble_gatt_access_ctxt *ctxt,
-                                  void *arg)
+static int ble_remote_read_time(ble_remote_ctx_t *ctx, struct ble_gatt_access_ctxt *ctxt)
 {
-    ble_remote_ctx_t         *ctx     = s_ctx;
     ble_remote_time_payload_t payload = {0};
     struct tm                 now     = {0};
-
-    if (ctxt->op != BLE_GATT_ACCESS_OP_READ_CHR)
-    {
-        return BLE_ATT_ERR_UNLIKELY;
-    }
 
     if (ctx->rtc && rv3028_get_time(ctx->rtc, &now) == ESP_OK)
     {
@@ -805,6 +904,186 @@ static int ble_remote_time_access(uint16_t conn_handle, uint16_t attr_handle, st
 }
 
 /*
+ * The same layout the read hands out, flags ignored. Whatever wall clock the
+ * phone sends is what the dispenser keeps, so the phone sends its local time.
+ * The armed alarm was picked against the old time and is re-armed here, the
+ * same as the console's time_set does.
+ */
+static int ble_remote_write_time(ble_remote_ctx_t *ctx, struct ble_gatt_access_ctxt *ctxt)
+{
+    ble_remote_time_payload_t payload;
+    uint16_t                  length = 0;
+
+    if (!ctx->rtc)
+    {
+        return BLE_ATT_ERR_WRITE_NOT_PERMITTED;
+    }
+
+    if (OS_MBUF_PKTLEN(ctxt->om) != sizeof(payload))
+    {
+        return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+    }
+
+    if (ble_hs_mbuf_to_flat(ctxt->om, &payload, sizeof(payload), &length) != 0 || length != sizeof(payload))
+    {
+        return BLE_ATT_ERR_UNLIKELY;
+    }
+
+    struct tm time = {
+        .tm_year = payload.year - 1900,
+        .tm_mon  = payload.month - 1,
+        .tm_mday = payload.day,
+        .tm_hour = payload.hour,
+        .tm_min  = payload.minute,
+        .tm_sec  = payload.second,
+    };
+
+    esp_err_t err = rv3028_set_time(ctx->rtc, &time);
+    if (err == ESP_ERR_INVALID_ARG)
+    {
+        return BLE_ATT_ERR_VALUE_NOT_ALLOWED;
+    }
+
+    if (err != ESP_OK)
+    {
+        ESP_LOGE(TAG, "Failed to set the clock (%s)", esp_err_to_name(err));
+        return BLE_ATT_ERR_UNLIKELY;
+    }
+
+    ESP_LOGI(TAG, "Clock set to %04u-%02u-%02u %02u:%02u:%02u", (unsigned) payload.year, (unsigned) payload.month,
+             (unsigned) payload.day, (unsigned) payload.hour, (unsigned) payload.minute, (unsigned) payload.second);
+
+    if (ctx->schedule)
+    {
+        err = scheduler_reschedule(ctx->schedule);
+        if (err != ESP_OK)
+        {
+            ESP_LOGE(TAG, "Failed to re-arm the schedule for the new time (%s)", esp_err_to_name(err));
+        }
+    }
+
+    return 0;
+}
+
+static int ble_remote_settings_access(uint16_t conn_handle, uint16_t attr_handle, struct ble_gatt_access_ctxt *ctxt,
+                                      void *arg)
+{
+    if (!s_ctx->settings)
+    {
+        return BLE_ATT_ERR_REQ_NOT_SUPPORTED;
+    }
+
+    switch (ctxt->op)
+    {
+        case BLE_GATT_ACCESS_OP_READ_CHR:
+            return ble_remote_read_settings(s_ctx, ctxt);
+
+        case BLE_GATT_ACCESS_OP_WRITE_CHR:
+            return ble_remote_write_settings(s_ctx, ctxt);
+
+        default:
+            return BLE_ATT_ERR_UNLIKELY;
+    }
+}
+
+static int ble_remote_read_settings(ble_remote_ctx_t *ctx, struct ble_gatt_access_ctxt *ctxt)
+{
+    ble_remote_settings_payload_t payload = {0};
+    settings_t                    current;
+
+    if (settings_get(ctx->settings, &current) != ESP_OK)
+    {
+        return BLE_ATT_ERR_UNLIKELY;
+    }
+
+    payload.version              = BLE_REMOTE_SETTINGS_VERSION;
+    payload.flags                = current.light_enabled ? BLE_REMOTE_SETTINGS_LIGHT_ON : 0;
+    payload.light_brightness_pct = current.light_brightness_pct;
+    payload.melody               = current.melody;
+    payload.melody_repeats       = current.melody_repeats;
+    payload.melody_volume_pct    = current.melody_volume_pct;
+    payload.feed_time_count      = current.feed_time_count;
+
+    for (size_t i = 0; i < current.feed_time_count; i++)
+    {
+        payload.feed_times[i][0] = current.feed_times[i].hour;
+        payload.feed_times[i][1] = current.feed_times[i].minute;
+    }
+
+    size_t length = BLE_REMOTE_SETTINGS_HEADER + (size_t) current.feed_time_count * 2;
+
+    if (os_mbuf_append(ctxt->om, &payload, length) != 0)
+    {
+        return BLE_ATT_ERR_INSUFFICIENT_RES;
+    }
+
+    return 0;
+}
+
+/*
+ * The whole set at once: the phone reads, edits and writes back, so there is
+ * no half-applied state to reason about. Anything out of range refuses the
+ * lot, and the phone gets to say which write failed rather than finding out
+ * later that one field quietly did not take.
+ */
+static int ble_remote_write_settings(ble_remote_ctx_t *ctx, struct ble_gatt_access_ctxt *ctxt)
+{
+    ble_remote_settings_payload_t payload = {0};
+    settings_t                    updated = {0};
+    uint16_t                      length  = 0;
+    uint16_t                      packet  = OS_MBUF_PKTLEN(ctxt->om);
+
+    if (packet < BLE_REMOTE_SETTINGS_HEADER || packet > sizeof(payload))
+    {
+        return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+    }
+
+    if (ble_hs_mbuf_to_flat(ctxt->om, &payload, sizeof(payload), &length) != 0)
+    {
+        return BLE_ATT_ERR_UNLIKELY;
+    }
+
+    if (payload.version != BLE_REMOTE_SETTINGS_VERSION)
+    {
+        ESP_LOGW(TAG, "Refusing settings in layout %u", (unsigned) payload.version);
+        return BLE_ATT_ERR_VALUE_NOT_ALLOWED;
+    }
+
+    if (payload.feed_time_count == 0 || payload.feed_time_count > SETTINGS_MAX_FEED_TIMES ||
+        length != BLE_REMOTE_SETTINGS_HEADER + (size_t) payload.feed_time_count * 2)
+    {
+        return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+    }
+
+    updated.light_enabled        = (payload.flags & BLE_REMOTE_SETTINGS_LIGHT_ON) != 0;
+    updated.light_brightness_pct = payload.light_brightness_pct;
+    updated.melody               = payload.melody;
+    updated.melody_repeats       = payload.melody_repeats;
+    updated.melody_volume_pct    = payload.melody_volume_pct;
+    updated.feed_time_count      = payload.feed_time_count;
+
+    for (size_t i = 0; i < payload.feed_time_count; i++)
+    {
+        updated.feed_times[i].hour   = payload.feed_times[i][0];
+        updated.feed_times[i].minute = payload.feed_times[i][1];
+    }
+
+    esp_err_t err = settings_set(ctx->settings, &updated);
+    if (err == ESP_ERR_INVALID_ARG)
+    {
+        ESP_LOGW(TAG, "Refusing settings that are out of range");
+        return BLE_ATT_ERR_VALUE_NOT_ALLOWED;
+    }
+
+    if (err != ESP_OK)
+    {
+        return BLE_ATT_ERR_UNLIKELY;
+    }
+
+    return 0;
+}
+
+/*
  * Slot count, then the hour and minute the RTC alarm is armed for, then the
  * schedule itself as hour and minute pairs. A count of zero says there is no
  * schedule, which is what a board with no RTC reports.
@@ -812,11 +1091,11 @@ static int ble_remote_time_access(uint16_t conn_handle, uint16_t attr_handle, st
 static int ble_remote_schedule_access(uint16_t conn_handle, uint16_t attr_handle, struct ble_gatt_access_ctxt *ctxt,
                                       void *arg)
 {
-    ble_remote_ctx_t       *ctx = s_ctx;
-    uint8_t                 buf[BLE_REMOTE_SCHEDULE_HEADER + BLE_REMOTE_MAX_SLOTS * 2];
-    size_t                  len   = BLE_REMOTE_SCHEDULE_HEADER;
-    const scheduler_slot_t *slots = NULL;
-    size_t                  count = 0;
+    ble_remote_ctx_t *ctx = s_ctx;
+    uint8_t           buf[BLE_REMOTE_SCHEDULE_HEADER + BLE_REMOTE_MAX_SLOTS * 2];
+    size_t            len = BLE_REMOTE_SCHEDULE_HEADER;
+    scheduler_slot_t  slots[BLE_REMOTE_MAX_SLOTS];
+    size_t            count = 0;
 
     if (ctxt->op != BLE_GATT_ACCESS_OP_READ_CHR)
     {
@@ -827,7 +1106,7 @@ static int ble_remote_schedule_access(uint16_t conn_handle, uint16_t attr_handle
     buf[1] = BLE_REMOTE_SLOT_NONE;
     buf[2] = BLE_REMOTE_SLOT_NONE;
 
-    if (ctx->schedule && scheduler_get_slots(ctx->schedule, &slots, &count) == ESP_OK)
+    if (ctx->schedule && scheduler_get_slots(ctx->schedule, slots, BLE_REMOTE_MAX_SLOTS, &count) == ESP_OK)
     {
         scheduler_slot_t next = {0};
 
@@ -886,6 +1165,11 @@ static void ble_remote_worker_task(void *arg)
         if (ble_remote_is_slot_command(opcode))
         {
             err = dispenser_go_to_slot(ctx->drum, opcode - BLE_REMOTE_COMMAND_SLOT_BASE, &ctx->remote_chime, &result);
+        }
+        else if (opcode == BLE_REMOTE_COMMAND_DISPENSE)
+        {
+            /* Deliberately the scheduler's own call, chime and all, so an asked-for treat lands like a timed one */
+            err = dispenser_advance(ctx->drum, &result);
         }
         else
         {
@@ -984,6 +1268,75 @@ static void ble_remote_notify_status(ble_remote_ctx_t *ctx)
     if (rc != 0)
     {
         ESP_LOGW(TAG, "Failed to notify the status (rc=%d)", rc);
+    }
+}
+
+/*
+ * The fast radio settings for a firmware update: 2M PHY halves the airtime of
+ * every packet, and 251 byte link layer packets carry a 514 byte write in three
+ * fragments instead of twenty. Ordinary traffic is too light to notice either
+ * way, and the phone may decline both.
+ *
+ * Only asked for once the link is encrypted. Both are link layer procedures,
+ * and so is starting encryption; a phone that starts encryption while one of
+ * ours is still outstanding collides with it, the controller turns the
+ * encryption down, and the phone gives up on it. The link then sits there
+ * unencrypted until the encryption deadline hangs up on it, which is exactly
+ * what asking for these on connect did.
+ *
+ * Encryption is also what proves the update path works on a new image, so the
+ * update code is told here too.
+ */
+static void ble_remote_on_encrypted(uint16_t conn_handle)
+{
+    ble_remote_ota_link_verified();
+
+    ble_gap_set_prefered_le_phy(conn_handle, BLE_GAP_LE_PHY_2M_MASK, BLE_GAP_LE_PHY_2M_MASK, BLE_GAP_LE_PHY_CODED_ANY);
+    ble_gap_set_data_len(conn_handle, BLE_REMOTE_LL_OCTETS, BLE_REMOTE_LL_TIME_US);
+}
+
+/*
+ * Service Changed is deliberately never sent. An image fresh from an update
+ * used to send it so bonded phones would drop their cached GATT table, but on
+ * Android 15 (a Galaxy S25) it arrives while the phone is still subscribing on
+ * a link it is encrypting at the same moment, and the phone's GATT client
+ * deadlocks: its own rediscovery waits behind the subscription, nothing is
+ * answered for thirty seconds, and it drops the link. Because the phone never
+ * got as far as confirming the indication, NimBLE kept it pending in the bond
+ * store and sent it again on every connection, so the dispenser could not be
+ * reached at all. The app refreshes its own cache after an update instead.
+ *
+ * Bonds made while it was still sent can hold that pending indication in NVS,
+ * so the Service Changed subscriptions are cleared from the bond store at every
+ * start. The phone writes its subscription again when it next connects, which
+ * is harmless with nothing ever sent to it.
+ */
+static void ble_remote_forget_service_changed(void)
+{
+    struct ble_store_key_cccd key = {
+        .peer_addr = *BLE_ADDR_ANY,
+        .idx       = 0,
+    };
+    int cleared = 0;
+
+    /* ble_svc_gatt_changed_handle() only exists with GATT caching on, so the handle is looked up instead */
+    if (ble_gatts_find_chr(BLE_UUID16_DECLARE(BLE_GATT_SVC_UUID16),
+                           BLE_UUID16_DECLARE(BLE_SVC_GATT_CHR_SERVICE_CHANGED_UUID16), NULL,
+                           &key.chr_val_handle) != 0 ||
+        key.chr_val_handle == 0)
+    {
+        return;
+    }
+
+    /* Each delete closes the gap, so the same index finds the next record */
+    while (ble_store_delete_cccd(&key) == 0)
+    {
+        cleared++;
+    }
+
+    if (cleared > 0)
+    {
+        ESP_LOGW(TAG, "Cleared %d stored Service Changed subscription(s)", cleared);
     }
 }
 

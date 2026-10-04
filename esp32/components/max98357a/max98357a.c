@@ -282,7 +282,8 @@ static bool max98357a_play_note(max98357a_ctx_t *ctx, const melody_note_t *note,
     float     volume          = (float)ctx->volume_pct / 100.0f;
     float     amplitude       = MAX98357A_FULL_SCALE * volume * volume;
     float     phase           = 0.0f;
-    float     phase_step      = 2.0f * (float)M_PI * note->frequency_hz / MAX98357A_SAMPLE_RATE_HZ;
+    float     start_hz        = note->frequency_hz;
+    float     end_hz          = note->sweep_to_hz ? note->sweep_to_hz : start_hz;
 
     if (release_samples > total_samples / 2)
     {
@@ -318,7 +319,15 @@ static bool max98357a_play_note(max98357a_ctx_t *ctx, const melody_note_t *note,
 
                 value = (int16_t)(amplitude * envelope * sinf(phase));
 
-                phase += phase_step;
+                /*
+                 * Stepping the phase by a frequency that moves across the
+                 * note is what makes a glide a glide. Chaining short notes
+                 * cannot do it, because each one of those gets its own
+                 * attack and release and so lands as a separate pulse.
+                 */
+                float frequency_hz = start_hz + (end_hz - start_hz) * ((float)sample / total_samples);
+
+                phase += 2.0f * (float)M_PI * frequency_hz / MAX98357A_SAMPLE_RATE_HZ;
                 if (phase > 2.0f * (float)M_PI)
                 {
                     phase -= 2.0f * (float)M_PI;

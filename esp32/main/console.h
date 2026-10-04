@@ -1,5 +1,6 @@
 #pragma once
 
+#include "beacon.h"
 #include "ble_remote.h"
 #include "ch224a.h"
 #include "dispenser.h"
@@ -29,10 +30,11 @@
  * @param ble_handle BLE peripheral handle, NULL when the radio failed to start.
  * @param display_handle GC9A01A panel handle, NULL when the display failed to start.
  * @param screen_handle Clock face handle, NULL when the display failed to start.
+ * @param beacon_handle Attention light handle, NULL when it failed to start.
  * @return ESP_OK on success or an error from esp_console_* APIs.
  */
 esp_err_t console_start(i2c_master_bus_handle_t i2c_bus, drv8871_handle_t motor_handle, max98357a_handle_t audio_handle,
                         rv3028_handle_t rtc_handle, ch224a_handle_t pd_handle, drv5055_handle_t hall_handle,
                         vsense_handle_t supply_handle, dispenser_handle_t drum_handle,
                         scheduler_handle_t schedule_handle, ble_remote_handle_t ble_handle,
-                        gc9a01a_handle_t display_handle, screen_handle_t screen_handle);
+                        gc9a01a_handle_t display_handle, screen_handle_t screen_handle, beacon_handle_t beacon_handle);

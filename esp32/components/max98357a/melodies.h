@@ -9,6 +9,7 @@ typedef struct
 {
     uint16_t frequency_hz; /* 0 for a rest */
     uint16_t duration_ms;
+    uint16_t sweep_to_hz; /* 0 to hold the pitch, otherwise glide to this by the end of the note */
 } melody_note_t;
 
 typedef struct

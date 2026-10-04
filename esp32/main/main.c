@@ -1,5 +1,6 @@
 #include <stdio.h>
 
+#include "beacon.h"
 #include "ble_remote.h"
 #include "ch224a.h"
 #include "console.h"
@@ -8,6 +9,7 @@
 #include "drv8871.h"
 #include "esp_app_desc.h"
 #include "esp_log.h"
+#include "esp_ota_ops.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "gc9a01a.h"
@@ -17,6 +19,7 @@
 #include "rv3028.h"
 #include "scheduler.h"
 #include "screen.h"
+#include "settings.h"
 #include "vsense.h"
 
 /* Treat dispenser board: DRV8871 IN1 on GPIO4, IN2 on GPIO5 */
@@ -133,6 +136,41 @@
  */
 #define DISPLAY_SPLASH_LINGER_MS 2000
 
+/*
+ * Attention light. The melody on its own does not fetch the dog, so a treat
+ * also switches on a pair of Cree XM-L2 emitters wired in series off the +9V
+ * rail through a ballast resistor, with a logic level MOSFET on the low side
+ * whose gate hangs off J4 pin 1 (IO35). J4 is the spare header: IO35, IO36 and
+ * IO37 on pins 1 to 3, then 3V3 and GND. Those three are the octal PSRAM pins
+ * on the R8 modules, free on this N16 part. IO35 floats through reset, which
+ * is what the 100k gate pull-down in the harness is for.
+ *
+ * The pattern runs for five minutes, which is how long it takes the dog to
+ * turn up from the far end of the house, and starts over on every treat. It
+ * takes LEDC timer 2 and channel 3, keeping clear of the motor on timer 0 with
+ * channels 0 and 1 and the backlight on timer 1 with channel 2.
+ *
+ * A move asked for by hand gets two flashes instead. The person pressing the
+ * button is already there, so the light is only confirming that the dispenser
+ * heard them; anything longer would be teaching the dog to come for moves that
+ * are not his.
+ */
+#define BEACON_GPIO_NUM       35
+#define BEACON_DURATION_MS    300000
+#define BEACON_ACK_FLASHES    2
+#define BEACON_BRIGHTNESS_PCT 100
+
+/*
+ * Feeding times, the treat tune and the light are the dispenser's settings: the
+ * values here are only where a board starts from, and what it goes back to
+ * when the stored settings are lost or unreadable. The phone changes them over
+ * BLE and the settings component keeps them in NVS.
+ */
+#define DEFAULT_FEED_TIMES                                                              \
+    {                                                                                   \
+        {.hour = 7, .minute = 0}, {.hour = 15, .minute = 0}, {.hour = 23, .minute = 0}, \
+    }
+
 /* Shared I2C bus: RV-3028-C7 RTC at 0x52, CH224A USB-PD sink at 0x22 or 0x23 */
 #define I2C_SDA_GPIO_NUM 6
 #define I2C_SCL_GPIO_NUM 7
@@ -156,7 +194,23 @@
 
 static const char *TAG = "main";
 
-static void main_on_drum_move(bool moving, void *ctx);
+/* What a change of settings has to reach; any of these may be NULL when that part did not come up */
+typedef struct
+{
+    dispenser_handle_t drum;
+    scheduler_handle_t schedule;
+    beacon_handle_t    beacon;
+    settings_handle_t  settings;
+} main_targets_t;
+
+static main_targets_t s_targets;
+
+static void              main_on_drum_move(bool moving, void *ctx);
+static void              main_on_attention(void *ctx, dispenser_attention_t attention);
+static void              main_on_settings(const settings_t *settings, void *ctx);
+static dispenser_chime_t main_treat_chime(const settings_t *settings);
+static size_t            main_feed_slots(const settings_t *settings, scheduler_slot_t *out_slots);
+static void              main_roll_back_if_on_trial(void);
 
 void app_main(void)
 {
@@ -173,6 +227,20 @@ void app_main(void)
     ble_remote_handle_t       ble_handle      = NULL;
     gc9a01a_handle_t          display_handle  = NULL;
     screen_handle_t           screen_handle   = NULL;
+    beacon_handle_t           beacon_handle   = NULL;
+    settings_handle_t         settings_handle = NULL;
+    settings_t                settings;
+    scheduler_slot_t          feed_slots[SETTINGS_MAX_FEED_TIMES];
+
+    const settings_t settings_defaults = {
+        .feed_times           = DEFAULT_FEED_TIMES,
+        .feed_time_count      = 3,
+        .light_enabled        = true,
+        .light_brightness_pct = BEACON_BRIGHTNESS_PCT,
+        .melody               = TREAT_MELODY,
+        .melody_repeats       = TREAT_MELODY_TIMES,
+        .melody_volume_pct    = MELODY_VOLUME_PCT,
+    };
 
     drv8871_config_t motor_cfg = {
         .in1_gpio_num     = MOTOR_IN1_GPIO_NUM,
@@ -210,15 +278,8 @@ void app_main(void)
         .overvoltage_mv  = SUPPLY_OVERVOLTAGE_MV,
         .hysteresis_mv   = SUPPLY_RANGE_HYSTERESIS_MV,
     };
-    static const scheduler_slot_t dispense_slots[] = {
-        {.hour = 7, .minute = 0},
-        {.hour = 15, .minute = 0},
-        {.hour = 23, .minute = 0},
-    };
     scheduler_config_t schedule_cfg = {
         .int_gpio_num    = RTC_INT_GPIO_NUM,
-        .slots           = dispense_slots,
-        .slot_count      = sizeof(dispense_slots) / sizeof(dispense_slots[0]),
         .task_stack_size = 0,
         .task_priority   = 0,
     };
@@ -234,12 +295,7 @@ void app_main(void)
                 .repeat_count = HOME_MELODY_TIMES,
                 .volume_pct   = MELODY_VOLUME_PCT,
             },
-        .advance_chime =
-            {
-                .melody       = TREAT_MELODY,
-                .repeat_count = TREAT_MELODY_TIMES,
-                .volume_pct   = MELODY_VOLUME_PCT,
-            },
+        /* advance_chime is the treat tune, which comes from the settings */
         .retreat_chime =
             {
                 .melody       = SHORT_MELODY,
@@ -272,6 +328,15 @@ void app_main(void)
         .nudge_amplitude_px = 0,
         .task_stack_size    = 0,
         .task_priority      = 0,
+    };
+    beacon_config_t beacon_cfg = {
+        .gpio_num         = BEACON_GPIO_NUM,
+        .pwm_timer        = LEDC_TIMER_2,
+        .pwm_channel      = LEDC_CHANNEL_3,
+        .pwm_frequency_hz = 0,
+        .brightness_pct   = 0, /* from the settings */
+        .task_stack_size  = 0,
+        .task_priority    = 0,
     };
     screen_config_t screen_cfg = {
         .drift_interval_ms = DISPLAY_DRIFT_INTERVAL_MS,
@@ -320,6 +385,19 @@ void app_main(void)
     }
     ESP_ERROR_CHECK(nvs_err);
 
+    /*
+     * Settings come first, since half the configuration below is taken from
+     * them. A board that cannot read them still has the defaults, so the only
+     * way this fails is defaults that do not validate, which is a build bug.
+     */
+    ESP_ERROR_CHECK(settings_init(&settings_defaults, &settings_handle));
+    settings_get(settings_handle, &settings);
+
+    drum_cfg.advance_chime    = main_treat_chime(&settings);
+    beacon_cfg.brightness_pct = settings.light_brightness_pct;
+    schedule_cfg.slots        = feed_slots;
+    schedule_cfg.slot_count   = main_feed_slots(&settings, feed_slots);
+
     ESP_ERROR_CHECK(drv8871_init(&motor_cfg, &motor_handle));
     ESP_ERROR_CHECK(max98357a_init(&audio_cfg, &audio_handle));
     ESP_ERROR_CHECK(adc_oneshot_new_unit(&adc1_cfg, &adc1_unit));
@@ -362,7 +440,27 @@ void app_main(void)
 
     ESP_ERROR_CHECK(dispenser_init(&drum_cfg, &drum_handle));
 
-    esp_err_t err = rv3028_init(&rtc_cfg, &rtc_handle);
+    /*
+     * The light is a harness hanging off a header, so like the display it is
+     * stepped over rather than stopped on. Hooked up to the drum straight away,
+     * ahead of the console and the phone, so that a treat asked for early in
+     * the boot lights it too; the start-up nudge further down never dispenses,
+     * so it never sets it off.
+     */
+    esp_err_t err = beacon_init(&beacon_cfg, &beacon_handle);
+    if (err != ESP_OK)
+    {
+        ESP_LOGE(TAG, "Attention light unavailable (%s), continuing without it", esp_err_to_name(err));
+        beacon_handle = NULL;
+    }
+    else
+    {
+        s_targets.beacon   = beacon_handle;
+        s_targets.settings = settings_handle;
+        dispenser_set_attention_observer(drum_handle, main_on_attention, &s_targets);
+    }
+
+    err = rv3028_init(&rtc_cfg, &rtc_handle);
     if (err != ESP_OK)
     {
         ESP_LOGE(TAG, "RTC unavailable (%s), continuing without it", esp_err_to_name(err));
@@ -394,15 +492,36 @@ void app_main(void)
         ESP_LOGW(TAG, "No RTC, running without a dispensing schedule");
     }
 
+    /*
+     * From here on a change of settings reaches the parts it concerns straight
+     * away. Watched before the phone link goes up, which is the only thing
+     * that changes them.
+     */
+    s_targets.drum     = drum_handle;
+    s_targets.schedule = schedule_handle;
+    s_targets.beacon   = beacon_handle;
+    s_targets.settings = settings_handle;
+    settings_set_observer(settings_handle, main_on_settings, &s_targets);
+
     ble_cfg.drum_handle     = drum_handle;
     ble_cfg.rtc_handle      = rtc_handle;
     ble_cfg.schedule_handle = schedule_handle;
+    ble_cfg.settings_handle = settings_handle;
 
     err = ble_remote_start(&ble_cfg, &ble_handle);
     if (err != ESP_OK)
     {
         ESP_LOGE(TAG, "BLE unavailable (%s), the dispenser is console driven only", esp_err_to_name(err));
         ble_handle = NULL;
+
+        /*
+         * BLE is the only way a new image arrives, so one that arrived that way
+         * and cannot bring the radio up has cut off its own successor. On
+         * trial, that is reason enough to go back to the image that installed
+         * it. Anything else that fails on the way up resets the board through
+         * ESP_ERROR_CHECK, which rolls back by itself.
+         */
+        main_roll_back_if_on_trial();
     }
 
     /*
@@ -431,7 +550,7 @@ void app_main(void)
 
     ESP_ERROR_CHECK(console_start(i2c_bus, motor_handle, audio_handle, rtc_handle, pd_handle, hall_handle,
                                   supply_handle, drum_handle, schedule_handle, ble_handle, display_handle,
-                                  screen_handle));
+                                  screen_handle, beacon_handle));
 
     /*
      * Find out where the drum is standing before anything asks. Left until now
@@ -492,4 +611,127 @@ void app_main(void)
 static void main_on_drum_move(bool moving, void *ctx)
 {
     screen_celebrate((screen_handle_t) ctx, moving ? SCREEN_CELEBRATE_HOLD : SCREEN_CELEBRATE_UNTIL_QUIET);
+}
+
+/*
+ * What the light makes of a move. A treat nobody is waiting for lights the room
+ * for five minutes; a move somebody asked for by hand gets two flashes, enough
+ * to see the button land without calling the dog to a drum that has dropped
+ * nothing for him; and a command arriving over the top of either takes the
+ * light down first. Runs in whichever task asked for the move, and only ever
+ * hands work to the light's own task, so it costs that caller nothing.
+ */
+static void main_on_attention(void *ctx, dispenser_attention_t attention)
+{
+    main_targets_t *targets = ctx;
+    beacon_handle_t beacon  = targets->beacon;
+    settings_t      settings;
+
+    /*
+     * Switched off in the settings means dark for everything, the two flashes
+     * included: somebody who turned the light off does not want it blinking at
+     * them either. Standing down still goes through, so a pattern that was
+     * already running when the light was switched off cannot outlive it.
+     */
+    bool light_enabled = settings_get(targets->settings, &settings) != ESP_OK || settings.light_enabled;
+
+    switch (attention)
+    {
+        case DISPENSER_ATTENTION_ATTRACT:
+            if (light_enabled)
+            {
+                beacon_start(beacon, BEACON_DURATION_MS);
+            }
+            break;
+
+        case DISPENSER_ATTENTION_ACKNOWLEDGE:
+            if (light_enabled)
+            {
+                beacon_blink(beacon, BEACON_ACK_FLASHES);
+            }
+            break;
+
+        case DISPENSER_ATTENTION_STAND_DOWN:
+        default:
+            beacon_stop(beacon);
+            break;
+    }
+}
+
+/*
+ * Hand changed settings to the parts they concern. Runs in the task that
+ * changed them, which is the BLE host; everything here is quick, the RTC
+ * write that re-arms the alarm being the slowest of it.
+ */
+static void main_on_settings(const settings_t *settings, void *ctx)
+{
+    main_targets_t *targets = ctx;
+    esp_err_t       err;
+
+    if (targets->drum)
+    {
+        dispenser_chime_t chime = main_treat_chime(settings);
+
+        dispenser_set_chime(targets->drum, DISPENSER_MOVE_ADVANCE, &chime);
+    }
+
+    if (targets->beacon)
+    {
+        beacon_set_brightness(targets->beacon, settings->light_brightness_pct);
+
+        /* Switching the light off while it is calling the dog should switch it off now, not in five minutes */
+        if (!settings->light_enabled)
+        {
+            beacon_stop(targets->beacon);
+        }
+    }
+
+    if (targets->schedule)
+    {
+        scheduler_slot_t slots[SETTINGS_MAX_FEED_TIMES];
+        size_t           count = main_feed_slots(settings, slots);
+
+        err = scheduler_set_slots(targets->schedule, slots, count);
+        if (err != ESP_OK)
+        {
+            ESP_LOGE(TAG, "Failed to apply the new feeding times (%s)", esp_err_to_name(err));
+        }
+    }
+}
+
+/* A melody of none is a chime that plays no times, which is how the dispenser already spells silence */
+static dispenser_chime_t main_treat_chime(const settings_t *settings)
+{
+    dispenser_chime_t chime = {
+        .melody       = settings->melody == SETTINGS_MELODY_NONE ? TREAT_MELODY : (max98357a_melody_t) settings->melody,
+        .repeat_count = settings->melody == SETTINGS_MELODY_NONE ? 0 : settings->melody_repeats,
+        .volume_pct   = settings->melody_volume_pct,
+    };
+
+    return chime;
+}
+
+static void main_roll_back_if_on_trial(void)
+{
+    esp_ota_img_states_t state;
+
+    if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) != ESP_OK ||
+        state != ESP_OTA_IMG_PENDING_VERIFY)
+    {
+        return;
+    }
+
+    ESP_LOGE(TAG, "New image cannot be updated again, rolling back");
+    esp_ota_mark_app_invalid_rollback_and_reboot();
+}
+
+static size_t main_feed_slots(const settings_t *settings, scheduler_slot_t *out_slots)
+{
+    for (size_t i = 0; i < settings->feed_time_count; i++)
+    {
+        out_slots[i].hour   = settings->feed_times[i].hour;
+        out_slots[i].minute = settings->feed_times[i].minute;
+    }
+
+    return settings->feed_time_count;
 }

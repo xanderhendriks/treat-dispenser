@@ -244,6 +244,108 @@ extern "C"
      */
     esp_err_t dispenser_set_move_observer(dispenser_handle_t handle, dispenser_move_cb_t callback, void *ctx);
 
+    /* What a move asks of whatever is watching the room, the attention light above all */
+    typedef enum
+    {
+        /*
+         * A command has arrived. Whatever the last treat was calling for has
+         * been overtaken, so stop calling. Comes at the start of every move,
+         * before the drum turns.
+         */
+        DISPENSER_ATTENTION_STAND_DOWN = 0,
+
+        /*
+         * A move asked for by hand has finished and given nothing out, or given
+         * out a treat to somebody already standing there. Worth marking so the
+         * command is visibly seen to, but not worth calling anybody over for.
+         */
+        DISPENSER_ATTENTION_ACKNOWLEDGE,
+
+        /*
+         * A treat has been given out and nobody is known to be waiting for it.
+         * Call the dog: this is the one the five-minute pattern is for.
+         */
+        DISPENSER_ATTENTION_ATTRACT,
+    } dispenser_attention_t;
+
+    /**
+     * Called as a move begins and again once it has finished.
+     *
+     * Always DISPENSER_ATTENTION_STAND_DOWN on the way in. On the way out it is
+     * ATTRACT or ACKNOWLEDGE, at the same moment the chime starts, and nothing
+     * at all from a move that failed.
+     *
+     * Runs in whichever task asked for the move, with no dispenser lock held.
+     */
+    typedef void (*dispenser_attention_cb_t)(void *ctx, dispenser_attention_t attention);
+
+    /**
+     * Watch treats go out, and commands come in.
+     *
+     * One observer, called around every move that dispenser_move() and
+     * dispenser_go_to_slot() make, which is every move anything asks for.
+     *
+     * ATTRACT is what a treat nobody asked for in person gets: a successful
+     * advance made with no chime of its own, which is what the schedule and
+     * dispenser_advance() do. Passing a chime says the caller is announcing the
+     * move itself and somebody is already at the dispenser, so those get
+     * ACKNOWLEDGE instead, as do homing and retreating, which turn the drum but
+     * feed nobody.
+     *
+     * The stand-down at the start of each move is also where the chime still
+     * playing from the last one is stopped, so an observer only has the light
+     * to see to.
+     *
+     * @param handle Dispenser handle.
+     * @param callback Observer, or NULL to stop watching.
+     * @param ctx Passed back to the callback.
+     * @return ESP_OK on success.
+     */
+    esp_err_t dispenser_set_attention_observer(dispenser_handle_t handle, dispenser_attention_cb_t callback, void *ctx);
+
+    /**
+     * Keep the drum still until dispenser_release().
+     *
+     * Every move holds the same lock for as long as it runs, so this waits for
+     * a move under way to finish, and any move asked for afterwards from
+     * another task waits until the drum is released. A feeding time that falls
+     * while the drum is held is therefore late rather than lost, unless the
+     * holder restarts the board. Meant for a firmware update, which must not
+     * have the motor and the Hall polling stalled by flash erases.
+     *
+     * The lock belongs to the calling task: release it from the same task.
+     *
+     * @param handle Dispenser handle.
+     * @param timeout_ms How long to wait for a move in progress to finish.
+     * @return ESP_OK once held, ESP_ERR_TIMEOUT when the drum was still busy.
+     */
+    esp_err_t dispenser_hold(dispenser_handle_t handle, uint32_t timeout_ms);
+
+    /**
+     * Let the drum move again after dispenser_hold().
+     *
+     * @param handle Dispenser handle.
+     * @return ESP_OK on success, ESP_ERR_INVALID_STATE when the calling task
+     *         was not holding it.
+     */
+    esp_err_t dispenser_release(dispenser_handle_t handle);
+
+    /**
+     * Replace the chime a move plays when its caller brings none of its own.
+     *
+     * The advance chime is the one that matters: it is what a feeding time and
+     * a dispense asked for from the phone play. Safe to call from any task,
+     * including while the drum is turning; a move that has already started
+     * plays whichever chime was set when it finished.
+     *
+     * @param handle Dispenser handle.
+     * @param move Which move's chime to replace.
+     * @param chime New chime; a repeat_count of 0 makes that move silent.
+     * @return ESP_OK on success, ESP_ERR_INVALID_ARG for a missing chime or an
+     *         unknown move.
+     */
+    esp_err_t dispenser_set_chime(dispenser_handle_t handle, dispenser_move_t move, const dispenser_chime_t *chime);
+
     /**
      * Set the motor speed used for moves, in percent.
      *

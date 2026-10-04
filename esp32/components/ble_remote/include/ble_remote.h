@@ -6,6 +6,7 @@
 #include "dispenser.h"
 #include "esp_err.h"
 #include "scheduler.h"
+#include "settings.h"
 
 #ifdef __cplusplus
 extern "C"
@@ -20,6 +21,15 @@ extern "C"
         BLE_REMOTE_COMMAND_HOME    = 0x01, /* park the drum on the home magnet */
         BLE_REMOTE_COMMAND_ADVANCE = 0x02, /* turn on to the next magnet, dispensing a treat */
         BLE_REMOTE_COMMAND_RETREAT = 0x03, /* turn back to the previous magnet, dispensing nothing */
+
+        /*
+         * The same move BLE_REMOTE_COMMAND_ADVANCE makes, announced the way a
+         * feeding time is: the drum's own treat chime instead of the short
+         * acknowledgement the other remote commands play. This is the one to
+         * send to feed the dog on demand; advance is for shuffling the drum
+         * round when nobody is meant to come running.
+         */
+        BLE_REMOTE_COMMAND_DISPENSE = 0x04,
 
         /*
          * 0x10 plus a slot number parks that slot at the opening, so 0x10 to
@@ -51,6 +61,16 @@ extern "C"
         BLE_REMOTE_CLOCK_VALID   = 0x02, /* its time has been set since it last lost power */
     } ble_remote_clock_flag_t;
 
+/*
+ * Layout version, first byte of the settings characteristic. A phone that
+ * finds a version it does not know leaves the settings alone rather than
+ * writing back a layout the firmware would misread.
+ */
+#define BLE_REMOTE_SETTINGS_VERSION 1
+
+/* Light flag in the second byte of the settings characteristic */
+#define BLE_REMOTE_SETTINGS_LIGHT_ON 0x01
+
     /* Third byte of the status characteristic: how the last command ended */
     typedef enum
     {
@@ -72,8 +92,15 @@ extern "C"
          * characteristics then read back as "no clock" and "no schedule" rather
          * than failing, so the app can say so.
          */
-        rv3028_handle_t    rtc_handle;      /* RTC read by the time characteristic */
+        rv3028_handle_t    rtc_handle;      /* RTC read and set through the time characteristic */
         scheduler_handle_t schedule_handle; /* schedule read by the schedule characteristic */
+
+        /*
+         * What the settings characteristic reads and writes. Optional too:
+         * without it the characteristic refuses both, and the phone says the
+         * dispenser cannot be configured.
+         */
+        settings_handle_t settings_handle;
 
         const char *device_name;       /* advertised name, NULL selects "Treat Dispenser" */
         uint32_t    pairing_window_ms; /* how long new phones may pair after start, 0 selects 60000 ms */

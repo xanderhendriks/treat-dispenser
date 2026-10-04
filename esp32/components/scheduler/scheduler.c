@@ -11,8 +11,6 @@
 #define SCHEDULER_DEFAULT_STACK_SIZE 4096
 #define SCHEDULER_DEFAULT_PRIORITY   5
 
-#define SCHEDULER_MAX_SLOTS 24
-
 /*
  * The RTC interrupt is what wakes the task up, but the alarm flag is also
  * re-read on this period. That covers the one case an edge cannot: a flag that
@@ -28,9 +26,10 @@ typedef struct scheduler_t
 
     int int_gpio_num;
 
-    scheduler_slot_t *slots;
-    size_t            slot_count;
-    scheduler_slot_t  next_slot;
+    /* Fixed size so a new schedule never has to be allocated while somebody is reading the old one */
+    scheduler_slot_t slots[SCHEDULER_MAX_SLOTS];
+    size_t           slot_count;
+    scheduler_slot_t next_slot;
 
     SemaphoreHandle_t alarm_signal;
     SemaphoreHandle_t lock;
@@ -75,11 +74,10 @@ esp_err_t scheduler_start(const scheduler_config_t *config, scheduler_handle_t *
     ctx->int_gpio_num = config->int_gpio_num;
     ctx->slot_count   = config->slot_count;
 
-    ctx->slots        = calloc(config->slot_count, sizeof(scheduler_slot_t));
     ctx->alarm_signal = xSemaphoreCreateBinary();
     ctx->lock         = xSemaphoreCreateMutex();
 
-    if (!ctx->slots || !ctx->alarm_signal || !ctx->lock)
+    if (!ctx->alarm_signal || !ctx->lock)
     {
         err = ESP_ERR_NO_MEM;
         goto fail;
@@ -134,7 +132,6 @@ fail:
         vSemaphoreDelete(ctx->alarm_signal);
     }
 
-    free(ctx->slots);
     free(ctx);
     return err;
 }
@@ -163,16 +160,21 @@ esp_err_t scheduler_get_next_slot(scheduler_handle_t handle, scheduler_slot_t *o
     return ESP_OK;
 }
 
-esp_err_t scheduler_get_slots(scheduler_handle_t handle, const scheduler_slot_t **out_slots, size_t *out_slot_count)
+esp_err_t scheduler_get_slots(scheduler_handle_t handle, scheduler_slot_t *out_slots, size_t max_slots,
+                              size_t *out_slot_count)
 {
-    if (!handle)
+    if (!handle || (!out_slots && max_slots > 0))
     {
         return ESP_ERR_INVALID_ARG;
     }
 
-    if (out_slots)
+    xSemaphoreTake(handle->lock, portMAX_DELAY);
+
+    size_t count = handle->slot_count < max_slots ? handle->slot_count : max_slots;
+
+    for (size_t i = 0; i < count; i++)
     {
-        *out_slots = handle->slots;
+        out_slots[i] = handle->slots[i];
     }
 
     if (out_slot_count)
@@ -180,7 +182,39 @@ esp_err_t scheduler_get_slots(scheduler_handle_t handle, const scheduler_slot_t 
         *out_slot_count = handle->slot_count;
     }
 
+    xSemaphoreGive(handle->lock);
+
     return ESP_OK;
+}
+
+esp_err_t scheduler_set_slots(scheduler_handle_t handle, const scheduler_slot_t *slots, size_t slot_count)
+{
+    if (!handle)
+    {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    esp_err_t err = scheduler_validate_slots(slots, slot_count);
+    if (err != ESP_OK)
+    {
+        return err;
+    }
+
+    xSemaphoreTake(handle->lock, portMAX_DELAY);
+
+    for (size_t i = 0; i < slot_count; i++)
+    {
+        handle->slots[i] = slots[i];
+    }
+
+    handle->slot_count = slot_count;
+
+    xSemaphoreGive(handle->lock);
+
+    ESP_LOGI(TAG, "Schedule changed to %u slots", (unsigned) slot_count);
+
+    /* The armed alarm was picked from the old schedule */
+    return scheduler_arm_next(handle);
 }
 
 static esp_err_t scheduler_validate_slots(const scheduler_slot_t *slots, size_t slot_count)

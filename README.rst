@@ -10,7 +10,8 @@ SCL GPIO7; the RTC drives its open drain INT pin into GPIO15 against a 4k7
 pull-up. A 100k/27k divider (R5/R8) brings the +9V rail down to GPIO2 so the
 firmware can measure it. An ER-TFTM1.28-1 round 240x240 display hangs off
 SPI2 (CS GPIO9, DC GPIO10, MOSI GPIO11, SCK GPIO12, RES GPIO13, backlight
-GPIO14).
+GPIO14). An off-board attention light hangs off the spare header J4 (IO35,
+IO36, IO37, 3V3, GND on pins 1 to 5); its transistor is driven from IO35.
 Developed with ESP-IDF v5.5.1.
 
 The CH224A is strapped for single resistor configuration with a 6.8k resistor
@@ -94,14 +95,16 @@ brake, and both give up with an error if no magnet turns up within five
 seconds, which is how a jammed drum reports itself.
 
 Each move ends with a sound: reaching home plays a short tada, and reaching the
-next position plays the hook from The Longest Time twice, which is roughly how
-long it takes a dog to work out that a treat has arrived. Playback runs in the
+next position plays the slow whoop ten times over, a little more than half a
+minute of it, which is how long it takes a dog who is asleep in another room
+to work out that a treat has arrived. Playback runs in the
 background, so it does not hold the move up.
 
 Feeding schedule
 ----------------
 
-Treats are dispensed automatically at 07:00, 15:00 and 23:00. The RV-3028 alarm
+Treats are dispensed automatically at three times a day, 07:00, 15:00 and 23:00
+out of the box, changeable from the phone (see `Settings`_). The RV-3028 alarm
 matches on the hour and minute with the day masked off, so it can only hold one
 time at once; the firmware arms it for the next feeding time, and re-arms it for
 the one after that every time it fires. Keeping the alarm pinned to wall clock
@@ -132,26 +135,82 @@ WiFi is never brought up — nothing calls ``esp_wifi_init`` — and
 BLE. ``CONFIG_ESP_WIFI_ENABLED`` cannot be turned off in ``sdkconfig``: it is a
 hidden symbol that only tracks what the silicon can do.
 
-One custom service carries two characteristics:
+One custom service carries seven characteristics (the last two, update and
+image, are described under `Over the air updates`_):
 
-- command, write only, one byte: ``0x01`` runs ``home``, ``0x02`` runs ``next``
-- status, read and notify, four bytes: state (0 idle, 1 busy), the last command,
-  how it ended (1 ok, 2 timeout, 3 home magnet not found, 4 failed) and whether
-  the drum is parked on the home magnet
+- command, write only, one byte: ``0x01`` runs ``home``, ``0x02`` runs ``next``,
+  ``0x03`` runs ``previous``, ``0x04`` dispenses a treat exactly as a feeding
+  time does (``next`` with the treat chime rather than the short remote one),
+  and ``0x10`` plus a drum slot number parks that slot at the opening
+- status, read and notify, five bytes: state (0 idle, 1 busy), the last command,
+  how it ended (1 ok, 2 timeout, 3 slot not found, 4 failed, 5 no slot map),
+  whether the drum is parked on the home magnet, and the drum slot at the
+  opening (``0xff`` when it cannot be named)
+- time, read and write, eight bytes: flags (``0x01`` clock fitted, ``0x02`` time
+  valid), year as little-endian ``uint16``, month, day, hour, minute, second. A
+  write takes the same layout with the flags ignored, sets the RTC to that wall
+  clock and re-arms the alarm, exactly as ``time_set`` does
+- schedule, read only: the number of feeding times, the hour and minute the
+  alarm is armed for (``0xff`` for none), then each feeding time as hour and
+  minute
+- settings, read and write, see `Settings`_
 
   ==========  ======================================
   service     ffc50e4e-afd5-4edd-86a1-b41c94120001
   command     ffc50e4e-afd5-4edd-86a1-b41c94120002
   status      ffc50e4e-afd5-4edd-86a1-b41c94120003
+  time        ffc50e4e-afd5-4edd-86a1-b41c94120004
+  schedule    ffc50e4e-afd5-4edd-86a1-b41c94120005
+  settings    ffc50e4e-afd5-4edd-86a1-b41c94120006
+  update      ffc50e4e-afd5-4edd-86a1-b41c94120007
+  image       ffc50e4e-afd5-4edd-86a1-b41c94120008
   ==========  ======================================
 
 A move takes seconds, so a write is acknowledged immediately and carried out by
 a worker task; the app watches the status notification to see it finish.
 
+Settings
+~~~~~~~~
+
+What a person may change about the dispenser lives in the ``settings``
+component and is kept in NVS (namespace ``settings``, key ``user``), so it
+survives a reset. ``main.c`` holds the defaults a fresh board starts from, and
+goes back to when the stored blob is missing or unreadable. A change is applied
+straight away: the feeding times re-arm the alarm, the treat tune replaces the
+drum's advance chime, and the light picks up its new ceiling on its next tick.
+
+The settings characteristic is read and written whole, so the phone reads it,
+edits it and writes it back:
+
+=====  ==========================================================================
+Byte   Meaning
+=====  ==========================================================================
+0      layout version, currently 1; anything else is refused
+1      flags: ``0x01`` the attention light comes on for treats and remote moves
+2      light brightness ceiling, 1-100 %
+3      treat melody (``max98357a_melody_t``), or ``0xff`` for none
+4      times the melody plays, 1-20
+5      melody volume, 0-100 %
+6      number of feeding times *n*, 1-3
+7…     *n* pairs of hour and minute; the firmware sorts them, duplicates are
+       refused
+=====  ==========================================================================
+
+A write with any field out of range is refused as a whole with ATT error
+``0x13`` (value not allowed) and changes nothing. With the light switched off
+the dispenser stays dark for everything, the two acknowledgement flashes
+included. The melody only concerns treats — feeding times and the phone's
+dispense button; the short tada that acknowledges other remote moves is not
+part of the settings.
+
+A phone bonded before the settings characteristic existed still has the old
+service list cached. The app asks Android to refresh that cache when it finds
+the characteristic missing, so re-pairing is not needed.
+
 Pairing
 ~~~~~~~
 
-Both characteristics require an encrypted link, so an unpaired phone can find
+Every characteristic requires an encrypted link, so an unpaired phone can find
 the dispenser and discover the service but cannot turn the drum. Pairing uses
 LE Secure Connections with Just Works, the board having neither a display nor a
 keypad to show a passkey on.
@@ -171,13 +230,66 @@ again.
 Over the air updates
 ~~~~~~~~~~~~~~~~~~~~
 
-The partition table already carries two 8 MB OTA slots, and nothing yet writes
-to them. Over BLE the transfer is limited by the link rather than the flash:
-with the 2M PHY, data length extension, a 517 byte ATT MTU, a 15 ms connection
-interval and write-without-response, 20-60 kB/s is what a phone actually
-manages, so the current 690 kB image would take well under a minute. Using
-write-with-response for the payload drops that to one packet per connection
-event, which turns the same transfer into minutes; that is the mistake to avoid.
+The app updates the firmware over the same encrypted BLE link, into whichever
+of the two 8 MB OTA slots is not running. The protocol is our own rather than
+Espressif's ``ble_ota`` component: that one waits for an acknowledgement after
+every 4 kB sector, which leaves the radio idle during every flash write, and
+it brings a service of its own outside the pairing and encryption everything
+else here relies on. The code is ``components/ble_remote/ble_remote_ota.c``,
+whose header comment is the protocol reference.
+
+Two more characteristics on the dispenser service:
+
+- update ``…0007``, read, write and notify. Written with ``0x01`` begin (uint32
+  size and the image's SHA-256), ``0x02`` commit and ``0x03`` abort. Read for the
+  protocol version, the session state, the window, the largest image and the
+  running version string. Notifies progress (bytes written to flash), resyncs
+  and state changes.
+- image ``…0008``, write without response only: a uint32 offset, then up to 508
+  bytes of image.
+
+How it stays fast:
+
+- write commands, so several 514 byte packets go out per connection event; the
+  phone asks for the 517 byte MTU, the shortest connection interval and the 2M
+  PHY, and the firmware asks for the 2M PHY and 251 byte link-layer packets as
+  soon as a phone connects
+- a 24 kB window over a 32 kB receive buffer: the phone keeps sending while a
+  worker task writes flash, and the firmware acknowledges every 4 kB
+- ``OTA_WITH_SEQUENTIAL_WRITES``, so sectors are erased as the data reaches them
+  instead of all 8 MB being erased up front
+
+How it stays safe:
+
+- every packet carries its offset; one that is out of place is dropped, never
+  written, and a single resync notification tells the phone where to resume
+- the image header is checked (chip, ``treat_dispenser`` project name) before
+  anything is written, the SHA-256 the phone sent is checked at commit, and
+  ``esp_ota_end()`` validates the image before the boot partition is switched
+- the drum is held still for the whole update (``dispenser_hold()``), because a
+  sector erase stalls everything running from flash for long enough to miss a
+  magnet. A feeding time that falls inside an update waits for it; if the
+  update then succeeds, the restart loses that one treat
+- a lost link, an abort, or 15 s without data abandons the partial image and
+  releases the drum; a progress notification is repeated every 500 ms while
+  nothing arrives, so a lost acknowledgement cannot deadlock the two ends
+
+``CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`` is on. A new image boots on trial and
+is kept once a bonded phone has connected to it over an encrypted link; the app
+reconnects straight after an update to do exactly that, and checks the version
+it reads back. A reset before that, a crash on the way up included, makes the
+bootloader return to the image that installed it, and an image whose BLE fails
+to start rolls itself back at once. Service Changed is never sent: on Android 15
+it deadlocked the phone's GATT client (see ``ble_remote_forget_service_changed()``),
+so the app refreshes its own GATT cache after an update instead.
+
+The rollback logic lives in the bootloader, which an OTA update cannot replace,
+so **every board needs one serial flash of the full build** (``idf.py flash``,
+bootloader included) before it can update over the air with rollback. Images
+are not signed: anyone who can pair during the pairing window can install
+firmware, and the project-name check only guards against mistakes.
+
+An 850 kB image takes roughly 15-45 s depending on the phone.
 
 Display
 -------
@@ -384,9 +496,9 @@ nineteen pixels of available travel down to the twelve actually wanted.
 
 He goes up whenever the drum turns, and stays up until the chime it ends on has
 finished, so how long that is comes from the move and the melody rather than
-from a timer. A treat dispensed on the schedule earns the full tune and so keeps
-him on screen for it; a move driven by hand gets the short tada and hands the
-panel back sooner.
+from a timer. A treat dispensed on the schedule earns the whole run of whoops
+and so keeps him on screen for the half minute they take; a move driven by hand
+gets the short tada and hands the panel back sooner.
 
 The dispenser is what says so, through ``dispenser_set_move_observer()``, rather
 than each caller remembering to. Every move anything asks for goes through
@@ -547,6 +659,133 @@ six hours, and quicker if the panel is warm. ``display_soak <minutes>`` does
 that. Deliberately sleep mode is *not* used for a soak, so that the crystal is
 actively driven to its relaxed state rather than just left unpowered.
 
+Attention sounds
+----------------
+
+Neither tune fetches the dog, who is old and unmoved by Billy Joel but comes
+straight over for a hand clap. Three sounds shaped like a clap rather than like
+a tune sit alongside the tunes in ``melodies.c``: ``clap``, a burst that drops
+in pitch fast enough to read as a thwack, played in an uneven two-then-three
+pattern; ``squeak``, a squeaky toy run up and back down twice; and ``whistle``,
+the rising two-tone recall whistle. All three stay between 1 and 2.6 kHz, which
+clears room noise and this speaker's bass roll-off while staying under the top
+of the range, that being the part an ageing dog loses first.
+
+``whoop`` is the fourth, and the odd one out: the slow whoop of a fire alarm,
+which is a smooth sweep rather than a run of bursts. A real sounder sweeps
+500 Hz to 1200 Hz over three and a half seconds; this keeps the shape and the
+timing but carries it an octave up into the band the other three use, for the
+same reasons. Putting 500 and 1200 back gives the textbook tone.
+
+The sweep is why ``melody_note_t`` carries a ``sweep_to_hz``: a note glides to
+that frequency across its own length instead of holding one pitch. Ladders of
+short notes cannot stand in for it, because the driver gives every note its own
+attack and release, so each rung lands as a separate pulse. That pulsing is
+wanted in the first three and would wreck the whoop.
+
+``whoop`` is the one a dispensed treat plays, ten times over, which is where
+``TREAT_MELODY`` and ``TREAT_MELODY_TIMES`` in ``main/melodies.h`` now point.
+The other three are there to be tried from the console with ``play 2 3 60`` and
+the like, and either of the two tunes can have the job back by putting its name
+in those same two lines.
+
+Attention light
+---------------
+
+The melody on its own does not fetch the dog, so a dispensed treat also lights
+the room. The light is a harness rather than part of the board: two Cree XM-L2
+emitters on star boards, in series off the +9V rail and switched by a logic
+level MOSFET whose gate is driven from IO35 on J4 pin 1. It starts at the same moment as
+the treat tune, wherever the dispense came from — the schedule, the phone or
+``next`` on the console — and runs for five minutes (``BEACON_DURATION_MS`` in
+``main.c``), starting over if another treat goes out meanwhile. Homing and
+retreating turn the drum but feed nobody, so they leave it dark.
+
+Any command cuts it short. The light and the tune are a call, and a command
+means somebody is already at the dispenser, so every move made through
+``dispenser_move()`` or ``dispenser_go_to_slot()`` stops the melody and takes
+the light down before the drum turns — whether that command is another treat or
+a plain ``home``.
+
+A move asked for by hand then ends in two flashes instead of the pattern
+(``beacon_blink()``, 120 ms on and 140 ms off, ``BEACON_ACK_FLASHES`` in
+``main.c``). Enough to see the button land from across the room, and nothing
+the dog can learn to come for: he is meant to come for treats, not for the drum
+being shuffled about. What tells the two apart is the chime. A caller that
+brings its own is announcing the move itself and is standing there to hear it —
+the console and every button in the app but ``Dispense a treat`` — while the
+schedule and ``dispenser_advance()`` bring none and get the drum's own treat
+tune, and with it the five minutes of light.
+
+That is one observer's worth of wiring.
+``dispenser_set_attention_observer()`` is told to attract when such a treat
+lands, to acknowledge when any other move finishes, and to stand down as the
+next move starts; ``main.c`` turns the three into ``beacon_start()``,
+``beacon_blink()`` and ``beacon_stop()``.
+
+The pattern (``components/beacon``) is written for a dog rather than a person.
+Attention comes from contrast and onset, so it snaps to full in 200 ms, holds
+for most of a second, and then flashes for the rest of the five minutes, fading
+out over the last second. It used to give the flashing up after a few seconds
+and settle into a slow breathe, which is about when the dog stopped looking, so
+the flashing is now the whole of it.
+
+The flashing is irregular by construction, five minutes being far too long to
+hold anyone's attention with a rhythm. Time is cut into 900 ms slots, and each
+slot's number, mixed with a seed taken when the pattern starts, decides how
+many flashes that slot holds (one to three), how long each is (60 to 130 ms),
+how far apart they sit (70 to 150 ms) and where in the slot the burst falls. So
+no two slots look alike, and no two dispenses flash the same way either. It
+stays a pure function of the elapsed time for all that: nothing accumulates,
+and restarting the pattern is still only moving the start time.
+
+Levels are perceptual: the duty written to the pin is the 2.2th power of the
+level, so a half-brightness step looks half as bright rather than nearly full.
+PWM is 12 bit at 10 kHz on LEDC timer 2 / channel 3, clear of the motor
+(timer 0, channels 0 and 1) and the backlight (timer 1, channel 2). IO35 to
+IO37 are the octal PSRAM pins on the R8 modules; on this N16 part they are
+free, and none of them is a strapping pin.
+
+The harness, in Altronics parts (the emitters come from elsewhere)::
+
+    +9V (CP1 +) --[ 2R7 5W, R0316 ]-- LED1 A>K -- LED2 A>K -- drain
+    J4.1 (IO35) --[ 100R, R7534 ]-- gate     Z1123 (MTP3055VL / NTP18N06LG, TO-220)
+                      [ 100k, R7606 ] gate to source
+                                              source -- GND (CP1 -)
+
+The switch has to be a logic level MOSFET, one whose threshold is below 2 V
+so that the 3.3 V pin turns it fully on. Altronics' Z1123 is that part (the
+listing says MTP3055VL, the page says the part supplied is an NTP18N06LG;
+both are logic level and either does). Jaycar has none: their IRF540N,
+STP16NF06 and IRF1405 all want a 10 V gate, and a Darlington in their place
+would drop over a volt and leave a series pair with almost no headroom. The
+100R keeps the pin's charging current into the gate to a few tens of mA and
+takes the edge off the wiring; the 100k holds the gate down while IO35 floats
+through reset, without which the LEDs flash at every boot.
+
+With 9 - 2 x 3.1 - 0.1 = 2.7 V across the ballast, 2R7 lands the pair at
+about 1 A and roughly 1600 lm; the rail's 5 per cent tolerance moves that
+between 0.83 and 1.17 A, all of it well inside the emitters' 3 A rating. 2R2
+(R0315) gives about 1.2 A for a little more, 3R3 (R0317) about 0.8 A for a
+little less. Two emitters in series need the full 9 V: should the supply fall
+back to 5 V they stay dark, which ``+9V_SENSE`` can tell the firmware.
+
+At 1 A each emitter dissipates about 3 W, the ballast 2.7 W and the MOSFET a
+few tens of milliwatts, so the transistor needs no heatsink (H0630, a micro U,
+is cheap insurance in a closed box). The pattern averages roughly a third of
+that over its five minutes, so the 5 W resistor is comfortable; the star
+boards are not, on their own, and want bonding to something with mass and a
+diffuser in front of them. Take the light's +9V and return from CP1's
+terminals rather than from J4, so the switched ampere never runs through the
+signal header; J4 supplies only the gate drive. The light draws about 9 W from
+the supply at its peak, so do not overlap it with the motor's start on a
+9V/2A brick: the firmware starts the light after the drum has stopped, which
+is already the right order.
+
+``light [<seconds>]`` runs the pattern from the console, ``light 0`` fades it
+out, and ``light_level <0-100>`` holds a steady brightness for checking the
+wiring and measuring the current.
+
 Serial console
 --------------
 
@@ -557,7 +796,8 @@ The firmware starts a console REPL on UART0. Available commands:
 - ``stop`` — stop the motor (coast)
 - ``brake`` — actively brake the motor
 - ``play <melody> <times> <0-100>`` — play a melody a number of times at the
-  given volume (melody 0 = For the Longest Time, melody 1 = tada)
+  given volume (melody 0 = For the Longest Time, melody 1 = tada, melody 2 =
+  clap, melody 3 = squeak, melody 4 = whistle, melody 5 = slow whoop)
 - ``quiet`` — stop melody playback
 - ``time_set <YYYY-MM-DD> <HH:MM:SS>`` — set the RTC date and time
 - ``time_get`` — show the RTC date and time
@@ -590,4 +830,7 @@ The firmware starts a console REPL on UART0. Available commands:
 - ``display_soak <minutes>`` — hold the panel on black to unwind image sticking
 - ``screen`` — repaint the clock face and take the panel back from a test pattern
 - ``dog [<seconds>]`` — put the dog up on the panel, as a dispensed treat does
+- ``light [<seconds>]`` — run the attention light pattern, as a dispensed treat
+  does (default 300 s, 0 fades it out)
+- ``light_level <0-100>`` — hold the attention light at a steady brightness
 - ``help`` — list all commands
