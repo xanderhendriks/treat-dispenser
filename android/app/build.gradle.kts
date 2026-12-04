@@ -2,8 +2,9 @@ import java.util.Properties
 
 /*
  * Release signing pulls its credentials from android/keystore.properties, which
- * is gitignored. When that file is absent - CI, a fresh clone - the release
- * build type is simply left unsigned rather than failing to configure.
+ * is gitignored. When that file is absent - CI, a fresh clone - there is no
+ * release signing config at all and the release build is left unsigned. A
+ * signing config without a keystore would fail the build instead.
  */
 val keystoreProperties = Properties().apply {
     val f = rootProject.file("keystore.properties")
@@ -40,9 +41,9 @@ android {
     }
 
     signingConfigs {
-        create("release") {
-            keystoreProperties.getProperty("storeFile")?.let {
-                storeFile = file(it)
+        keystoreProperties.getProperty("storeFile")?.let { keystore ->
+            create("release") {
+                storeFile = file(keystore)
                 storePassword = keystoreProperties.getProperty("storePassword")
                 keyAlias = keystoreProperties.getProperty("keyAlias")
                 keyPassword = keystoreProperties.getProperty("keyPassword")
@@ -52,7 +53,7 @@ android {
 
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("release")
+            signingConfig = signingConfigs.findByName("release")
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
