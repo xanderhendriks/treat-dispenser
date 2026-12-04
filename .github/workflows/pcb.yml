@@ -1,0 +1,192 @@
+name: PCB
+
+# Generates the JLCPCB production files on every change under kicad/.
+# Pushing a tag pcb-v<version> (for example pcb-v1.1) also publishes a release.
+
+on:
+  push:
+    branches: [master]
+    tags: ['pcb-v*']
+    paths:
+      - 'kicad/**'
+      - '.github/workflows/pcb.yml'
+  pull_request:
+    paths:
+      - 'kicad/**'
+      - '.github/workflows/pcb.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PROJECT_DIR: kicad
+  PROJECT_NAME: treat_dispenser
+  FT_VERSION: '5.3.1'
+
+jobs:
+  build:
+    name: Production files
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/kicad/kicad:10.0.2-full
+      options: --user root
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Resolve version
+        id: version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/pcb-v* ]]; then
+            VERSION="${GITHUB_REF_NAME#pcb-v}"
+          else
+            VERSION="dev-${GITHUB_SHA::7}"
+          fi
+          test -n "$VERSION"
+          echo "RELEASE_VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "RELEASE_BASENAME=${PROJECT_NAME}_${VERSION}" >> "$GITHUB_ENV"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Version: $VERSION"
+
+      - name: Set REVISION text variable
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+
+          base = os.path.join(os.environ["PROJECT_DIR"], os.environ["PROJECT_NAME"])
+          ver = os.environ["RELEASE_VERSION"]
+
+          # Project text variable (used by kicad-cli, which synchronizes on load)
+          with open(base + ".kicad_pro") as f:
+              pro = json.load(f)
+          pro.setdefault("text_variables", {})["REVISION"] = ver
+          with open(base + ".kicad_pro", "w") as f:
+              json.dump(pro, f, indent=2)
+
+          # Board-level property snapshot (used by Fabrication Toolkit, which
+          # loads the board without SynchronizeProperties())
+          with open(base + ".kicad_pcb") as f:
+              pcb = f.read()
+          pcb, n = re.subn(
+              r'^(\t\(property "REVISION" ")[^"]*("\))',
+              rf'\g<1>{ver}\g<2>',
+              pcb, flags=re.M)
+          assert n == 1, f"expected 1 board REVISION property, patched {n}"
+          with open(base + ".kicad_pcb", "w") as f:
+              f.write(pcb)
+          print(f"REVISION={ver} written to .kicad_pro and .kicad_pcb")
+          PY
+
+      - name: Fetch Fabrication Toolkit
+        shell: bash
+        run: |
+          git clone --depth 1 --branch "$FT_VERSION" \
+            https://github.com/bennymeg/Fabrication-Toolkit.git /tmp/fabrication-toolkit
+
+      - name: Generate JLCPCB production files
+        shell: bash
+        working-directory: /tmp/fabrication-toolkit
+        run: |
+          python3 -m plugins.cli \
+            --path "$GITHUB_WORKSPACE/$PROJECT_DIR/$PROJECT_NAME.kicad_pcb" \
+            --autoTranslate \
+            --excludeDNP \
+            --archiveName "$RELEASE_BASENAME" \
+            --noBackup
+
+      - name: Export STEP
+        shell: bash
+        run: |
+          mkdir -p dist
+          kicad-cli pcb export step \
+            --subst-models \
+            --output "dist/${RELEASE_BASENAME}.step" \
+            "$PROJECT_DIR/$PROJECT_NAME.kicad_pcb"
+
+      - name: Render 3D views
+        shell: bash
+        run: |
+          for side in top bottom; do
+            kicad-cli pcb render \
+              --side "$side" \
+              --background transparent \
+              --quality high \
+              --width 1600 --height 1600 \
+              --output "dist/${RELEASE_BASENAME}_${side}.png" \
+              "$PROJECT_DIR/$PROJECT_NAME.kicad_pcb"
+          done
+
+      - name: Collect release assets
+        shell: bash
+        run: |
+          prod="$PROJECT_DIR/production"
+          echo "Production files:"
+          ls -la "$prod"
+
+          # FT output names vary slightly between versions; glob and normalize.
+          cp "$prod"/*.zip "dist/${RELEASE_BASENAME}.zip"
+          cp "$prod"/*bom*.csv "dist/${RELEASE_BASENAME}_bom.csv"
+          cp "$prod"/*positions*.csv "dist/${RELEASE_BASENAME}_positions.csv"
+
+          echo "Release assets:"
+          ls -la dist
+
+      - name: Upload production files
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: pcb-${{ steps.version.outputs.version }}
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    name: Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/pcb-v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout the repository
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0 # history and tags, for the changelog
+
+      - name: Download production files
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: pcb-${{ needs.build.outputs.version }}
+          path: dist
+
+      - name: Write release notes
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          # Changes under kicad/ since the previous PCB release.
+          previous=$(git describe --tags --abbrev=0 --match 'pcb-v*' "${GITHUB_REF_NAME}^" 2>/dev/null || true)
+          assets="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/${PROJECT_NAME}_${VERSION}"
+          {
+            echo "| Top | Bottom |"
+            echo "| --- | --- |"
+            echo "| ![Top](${assets}_top.png) | ![Bottom](${assets}_bottom.png) |"
+            echo
+            echo "## Changes"
+            echo
+            git log --no-merges --pretty='- %s (%h)' "${previous:+${previous}..}${GITHUB_REF_NAME}" -- "$PROJECT_DIR/"
+          } > notes.md
+          cat notes.md
+
+      - name: Release to GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --verify-tag \
+            --title "PCB $VERSION" \
+            --notes-file notes.md \
+            --latest=false

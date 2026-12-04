@@ -19,12 +19,33 @@ from CFG1 to GND, which requests 9V and enables its I2C interface. That output
 is the board's only supply rail and D1 (SMBJ12A) clamps it, so the firmware
 refuses to request anything above 9V.
 
+Repository layout
+-----------------
+
+The firmware, the board and the phone app share this repository. Each is built
+by its own workflow (``.github/workflows``) when something under its folder
+changes, and released by pushing a tag with its own prefix:
+
+============  ==============================================  ==================
+``esp32``     firmware, the subject of this README            ``fw-v<version>``
+``kicad``     schematic and PCB                               ``pcb-v<version>``
+``android``   Android app, see ``android/README.rst``         ``app-v<version>``
+============  ==============================================  ==================
+
+``git tag -a fw-v1.0.0 -m "Firmware 1.0.0"`` followed by ``git push origin
+fw-v1.0.0`` releases firmware 1.0.0, and nothing else. An app tag has to carry
+the ``versionName`` in ``android/app/build.gradle.kts``, and its APK is signed
+with the key in the repository secrets listed at the top of
+``.github/workflows/app.yml``. ``art`` holds the source of the app's launcher
+icon.
+
 Development environment
 -----------------------
 
-Open the repository in VS Code and reopen it in the dev container
-(``.devcontainer/devcontainer.json`` builds the ``Dockerfile``). The container
-provides ESP-IDF, clang-format and the SEGGER J-Link tools.
+Open the repository in VS Code and reopen it in the dev container; of the two
+on offer, the firmware's is ``.devcontainer/devcontainer.json``, which builds
+the ``Dockerfile``. The container provides ESP-IDF, clang-format and the SEGGER
+J-Link tools.
 
 Building
 --------

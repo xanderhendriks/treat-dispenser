@@ -1,0 +1,180 @@
+name: App
+
+# Builds the Android app on every change under android/.
+# Pushing a tag app-v<version> (for example app-v0.2) also publishes a release.
+#
+# A release is the versionName in android/app/build.gradle.kts, so the tag has
+# to carry that version. Its APK is signed with the key in these secrets:
+#
+#   ANDROID_KEYSTORE_BASE64    the keystore, as printed by base64 -w0 <file>.jks
+#   ANDROID_KEYSTORE_PASSWORD  its password
+#   ANDROID_KEY_ALIAS          the key in it to sign with
+#   ANDROID_KEY_PASSWORD       that key's password
+
+on:
+  push:
+    branches: [master]
+    tags: ['app-v*']
+    paths:
+      - 'android/**'
+      - '.github/workflows/app.yml'
+  pull_request:
+    paths:
+      - 'android/**'
+      - '.github/workflows/app.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Checkout the repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Resolve version
+        id: version
+        run: |
+          name=$(sed -n 's/^ *versionName *= *"\(.*\)"$/\1/p' android/app/build.gradle.kts)
+          test -n "$name"
+          if [[ "$GITHUB_REF" == refs/tags/app-v* ]]; then
+            version="${GITHUB_REF_NAME#app-v}"
+            if [[ "$version" != "$name" ]]; then
+              echo "::error::Tag $GITHUB_REF_NAME does not match versionName \"$name\" in android/app/build.gradle.kts"
+              exit 1
+            fi
+          else
+            version="dev-${GITHUB_SHA::7}"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Version: $version"
+
+      - name: Setup Java
+        # Same JDK as the dev container: keep in sync with .devcontainer/app/Dockerfile.
+        uses: actions/setup-java@v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+
+      - name: Build debug APK
+        if: ${{ !startsWith(github.ref, 'refs/tags/app-v') }}
+        working-directory: android
+        run: ./gradlew assembleDebug --console=plain
+
+      - name: Install the signing key
+        if: startsWith(github.ref, 'refs/tags/app-v')
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [[ -z "$KEYSTORE_BASE64" || -z "$KEYSTORE_PASSWORD" || -z "$KEY_ALIAS" || -z "$KEY_PASSWORD" ]]; then
+            echo "::error::A release needs the ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD secrets"
+            exit 1
+          fi
+          keystore="$RUNNER_TEMP/release.jks"
+          base64 -d <<< "$KEYSTORE_BASE64" > "$keystore"
+          # The build signs the release from android/keystore.properties, see
+          # android/keystore.properties.example. A backslash is the one character
+          # a properties file needs escaped in a value.
+          {
+            printf 'storeFile=%s\n' "$keystore"
+            printf 'storePassword=%s\n' "${KEYSTORE_PASSWORD//\\/\\\\}"
+            printf 'keyAlias=%s\n' "${KEY_ALIAS//\\/\\\\}"
+            printf 'keyPassword=%s\n' "${KEY_PASSWORD//\\/\\\\}"
+          } > android/keystore.properties
+
+      - name: Build release APK
+        if: startsWith(github.ref, 'refs/tags/app-v')
+        working-directory: android
+        run: ./gradlew assembleRelease --console=plain
+
+      - name: Check the release APK's signature
+        if: startsWith(github.ref, 'refs/tags/app-v')
+        run: |
+          build_tools=$(sed -n 's/^ *buildToolsVersion *= *"\(.*\)"$/\1/p' android/app/build.gradle.kts)
+          "$ANDROID_HOME/build-tools/$build_tools/apksigner" verify --print-certs \
+            android/app/build/outputs/apk/release/app-release.apk
+
+      - name: Remove the signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks" android/keystore.properties
+
+      - name: Collect release assets
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          apk=android/app/build/outputs/apk
+          mkdir -p dist
+          if [[ "$GITHUB_REF" == refs/tags/app-v* ]]; then
+            cp "$apk/release/app-release.apk" "dist/treat_dispenser-${VERSION}.apk"
+          else
+            cp "$apk/debug/app-debug.apk" "dist/treat_dispenser-${VERSION}-debug.apk"
+          fi
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+          ls -la dist
+
+      - name: Upload app
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: app-${{ steps.version.outputs.version }}
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    name: Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/app-v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout the repository
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0 # history and tags, for the changelog
+
+      - name: Download app
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: app-${{ needs.build.outputs.version }}
+          path: dist
+
+      - name: Write release notes
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          # Changes under android/ since the previous app release.
+          previous=$(git describe --tags --abbrev=0 --match 'app-v*' "${GITHUB_REF_NAME}^" 2>/dev/null || true)
+          {
+            echo "## Installing"
+            echo
+            echo "Copy \`treat_dispenser-${VERSION}.apk\` to the phone and open it. Android asks once to allow installing apps from that source."
+            echo
+            echo "## Changes"
+            echo
+            git log --no-merges --pretty='- %s (%h)' "${previous:+${previous}..}${GITHUB_REF_NAME}" -- android/
+          } > notes.md
+          cat notes.md
+
+      - name: Release to GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --verify-tag \
+            --title "App $VERSION" \
+            --notes-file notes.md \
+            --latest=false
