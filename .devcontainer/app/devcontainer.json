@@ -1,7 +1,7 @@
 {
     "name": "App-Treat-Dispenser container",
     "build": {
-        "dockerfile": "${localWorkspaceFolder}/Dockerfile"
+        "dockerfile": "Dockerfile"
     },
     "workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind",
     "workspaceFolder": "/workspace/android",
