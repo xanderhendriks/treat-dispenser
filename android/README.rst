@@ -9,8 +9,8 @@ drum on the home magnet, the numbered buttons park a chosen slot at the opening,
 and ``Next`` and ``Previous`` step one slot with only a short acknowledging
 beep.
 
-The firmware lives in ``treat-dispenser`` (``esp32/components/ble_remote``),
-and the board in ``pcb-treat-dispenser``.
+The firmware lives in ``esp32`` (``esp32/components/ble_remote``), and the
+board in ``kicad``.
 
 Written in Kotlin with Jetpack Compose. ``minSdk`` is 26, so both permission
 models are handled: Android 11 and older gate BLE scanning behind the location
@@ -24,10 +24,10 @@ Android Studio, opened on the ``android`` directory rather than the repository
 root. It picks up the Gradle wrapper and uses its own SDK; nothing else has to
 be installed.
 
-The dev container is the other way in: open the repository in VS Code and
-reopen it in the container (``.devcontainer/devcontainer.json`` builds the
-``Dockerfile``), which provides a JDK 17, the Android SDK and Gradle. Either
-path builds the same thing.
+The dev container is the other way in: open the repository in VS Code, reopen
+it in a container and pick the app's one (``.devcontainer/app``, next to the
+firmware's), which provides a JDK 17, the Android SDK and Gradle. Either path
+builds the same thing.
 
 Versions
 ~~~~~~~~
