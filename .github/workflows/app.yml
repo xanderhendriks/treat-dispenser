@@ -13,7 +13,7 @@ name: App
 
 on:
   push:
-    branches: [master]
+    branches: [main]
     tags: ['app-v*']
     paths:
       - 'android/**'

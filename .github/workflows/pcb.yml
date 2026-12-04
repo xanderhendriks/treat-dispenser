@@ -5,7 +5,7 @@ name: PCB
 
 on:
   push:
-    branches: [master]
+    branches: [main]
     tags: ['pcb-v*']
     paths:
       - 'kicad/**'

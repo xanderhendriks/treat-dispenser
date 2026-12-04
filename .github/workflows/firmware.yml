@@ -5,7 +5,7 @@ name: Firmware
 
 on:
   push:
-    branches: [master]
+    branches: [main]
     tags: ['fw-v*']
     paths:
       - 'esp32/**'
