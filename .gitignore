@@ -19,6 +19,7 @@ android/.gradle
 android/**/build
 android/local.properties
 android/captures
+android/app/release
 android/**/.externalNativeBuild
 android/**/.cxx
 
