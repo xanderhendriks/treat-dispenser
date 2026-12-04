@@ -1,0 +1,35 @@
+{
+    "name": "App-Treat-Dispenser container",
+    "build": {
+        "dockerfile": "Dockerfile"
+    },
+    "workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind",
+    "workspaceFolder": "/workspace/android",
+    "containerUser": "ubuntu",
+    "mounts": [
+        // All of /dev so a phone attached after container start (usbipd) shows up for adb
+        "source=/dev,target=/dev,type=bind,consistency=cached"
+    ],
+    "runArgs": [
+        "--privileged",
+    ],
+    "customizations": {
+        "vscode": {
+            "settings": {
+                "terminal.integrated.defaultProfile.linux": "bash",
+                "java.configuration.runtimes": [
+                    {
+                        "name": "JavaSE-21",
+                        "path": "/usr/lib/jvm/java-21-openjdk-amd64",
+                        "default": true
+                    }
+                ],
+                "editor.formatOnSave": true
+            },
+            "extensions": [
+                "fwcd.kotlin",
+                "vscjava.vscode-java-pack"
+            ]
+        }
+    }
+}

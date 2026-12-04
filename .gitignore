@@ -1,5 +1,7 @@
 __pycache__
 *.log
+.idea
+*.iml
 esp32/build
 esp32/sdkconfig.old
 esp32/sdkconfig
@@ -13,3 +15,15 @@ kicad/treat_dispenser-backups/*
 kicad/local_library.bak
 kicad/production/**
 kicad/fp-info-cache
+android/.gradle
+android/**/build
+android/local.properties
+android/captures
+android/**/.externalNativeBuild
+android/**/.cxx
+
+# Release signing — never commit these
+*.jks
+*.keystore
+keystore.properties
+upload_certificate.pem

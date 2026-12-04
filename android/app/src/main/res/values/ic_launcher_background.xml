@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- A cool light grey: the dog is mostly black, so a pale ground is what makes him read at launcher size -->
+    <color name="ic_launcher_background">#DEE3E7</color>
+</resources>
