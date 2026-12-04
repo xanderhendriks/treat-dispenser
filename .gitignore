@@ -7,7 +7,7 @@ esp32/sdkconfig.old
 esp32/sdkconfig
 esp32/managed_components
 kicad/#auto_saved_files#
-kicad/.history/*
+kicad/.history/
 kicad/.konnect/*
 kicad/*.lck
 kicad/treat_dispenser.step
