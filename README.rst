@@ -2,9 +2,12 @@ Treat Dispenser App
 ===================
 
 Android app for the treat dispenser board. It finds the dispenser over BLE,
-pairs with it and gives it the two commands the firmware understands: ``Home``
-parks the drum on the home magnet, ``Next`` turns it on one slot and drops a
-treat.
+pairs with it and drives the drum. ``Dispense a treat`` does what a feeding
+time does — a slot forward with the treat chime and the attention light, so the
+dog is called over the same way. The rest is manual control: ``Home`` parks the
+drum on the home magnet, the numbered buttons park a chosen slot at the opening,
+and ``Next`` and ``Previous`` step one slot with only a short acknowledging
+beep.
 
 The firmware lives in ``treat-dispenser`` (``esp32/components/ble_remote``),
 and the board in ``pcb-treat-dispenser``.
@@ -125,3 +128,45 @@ The dispenser accepts one connection at a time, so the app drops the link
 whenever it is not in the foreground and reconnects on the way back in. That
 also means the app has to be closed before anything else, such as nRF Connect,
 can talk to the board.
+
+Firmware updates
+----------------
+
+The settings screen (the cog) has a *Firmware* section that shows the version
+the dispenser runs and installs a new one over Bluetooth. The protocol, and why
+it is not Espressif's ``ble_ota``, is described in the firmware README under
+*Over the air updates*; the app side is ``DispenserClient.startUpdate()``.
+
+Where the firmware comes from
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The app carries no firmware of its own; the two are built and released
+separately. **Install from a file** takes a ``treat_dispenser.bin`` that is on
+the phone: the application image of a firmware release, or
+``esp32/build/treat_dispenser.bin`` from a development build. The version string
+in the image is what the app shows and compares, so build a release from a clean
+tagged tree.
+
+The app checks the image header — ESP32-S3, project ``treat_dispenser`` —
+before it offers to install, and the firmware checks it again along with the
+SHA-256 and its own image validation.
+
+What happens
+~~~~~~~~~~~~
+
+The app asks for the 517 byte MTU, the 2M PHY and the shortest connection
+interval, then streams the image as write commands, never more than the
+firmware's 24 kB window ahead of what it has acknowledged writing to flash. A
+dropped packet comes back as a resync and the app resends from there. Once every
+byte is acknowledged it commits; the firmware checks the image, switches the
+boot partition and restarts.
+
+The app then reconnects by itself, throws away the phone's cached copy of the
+GATT table, and reads the version back. The update counts as done only when
+that version is the one it sent. The new image is confirmed by that same
+reconnection; if it never gets that far, the dispenser rolls back to the old
+image on its next reset and the app reports that.
+
+Keep the app in front for the minute it takes: going to the background drops
+the link, which abandons the update (safely — the old image keeps running). The
+screen is kept on while an update runs. The drum does not move during it.

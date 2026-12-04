@@ -1,17 +1,29 @@
+import java.util.Properties
+
+/*
+ * Release signing pulls its credentials from android/keystore.properties, which
+ * is gitignored. When that file is absent - CI, a fresh clone - the release
+ * build type is simply left unsigned rather than failing to configure.
+ */
+val keystoreProperties = Properties().apply {
+    val f = rootProject.file("keystore.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
 }
 
 android {
-    namespace = "com.attodevices.treatdispenser"
+    namespace = "com.nxsolutions.treatdispenser"
     compileSdk = 36
 
     /* Pinned so the build uses what the container already has rather than fetching another set */
     buildToolsVersion = "36.1.0"
 
     defaultConfig {
-        applicationId = "com.attodevices.treatdispenser"
+        applicationId = "com.nxsolutions.treatdispenser"
 
         /*
          * Android 12 replaced the location permissions that BLE scanning used
@@ -27,8 +39,20 @@ android {
         versionName = "0.1"
     }
 
+    signingConfigs {
+        create("release") {
+            keystoreProperties.getProperty("storeFile")?.let {
+                storeFile = file(it)
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
+            signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }

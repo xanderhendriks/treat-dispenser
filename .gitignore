@@ -7,3 +7,9 @@ local.properties
 captures
 .externalNativeBuild
 .cxx
+
+# Release signing — never commit these
+*.jks
+*.keystore
+keystore.properties
+upload_certificate.pem

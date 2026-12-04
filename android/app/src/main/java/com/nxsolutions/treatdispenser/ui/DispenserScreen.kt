@@ -1,6 +1,7 @@
-package com.attodevices.treatdispenser.ui
+package com.nxsolutions.treatdispenser.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -12,17 +13,21 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.attodevices.treatdispenser.DispenserProtocol
-import com.attodevices.treatdispenser.DispenserState
-import com.attodevices.treatdispenser.LinkState
+import com.nxsolutions.treatdispenser.DispenserProtocol
+import com.nxsolutions.treatdispenser.DispenserState
+import com.nxsolutions.treatdispenser.LinkState
+import com.nxsolutions.treatdispenser.R
 
 /**
  * The whole app: a line saying what the link is doing, and the buttons that
@@ -32,20 +37,64 @@ import com.attodevices.treatdispenser.LinkState
 fun DispenserScreen(
     state: DispenserState,
     onConnect: () -> Unit,
+    onDispense: () -> Unit,
     onHome: () -> Unit,
     onSlot: (Int) -> Unit,
     onNext: () -> Unit,
     onPrevious: () -> Unit,
+    onSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val ready = state.link == LinkState.READY
-    val busy = state.status?.busy == true
+    /* The firmware holds the drum still during an update, so a press would only wait for it to finish */
+    val busy = state.status?.busy == true || state.updateProgress.active
     val working = state.link == LinkState.SCANNING ||
         state.link == LinkState.PAIRING ||
         state.link == LinkState.CONNECTING
 
+    Box(modifier = modifier.fillMaxSize()) {
+        /* Only once connected: every setting lives on the dispenser, so there is nothing to show before */
+        if (ready) {
+            IconButton(
+                onClick = onSettings,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp),
+            ) {
+                Icon(painterResource(R.drawable.ic_settings), contentDescription = "Settings")
+            }
+        }
+
+        DispenserControls(
+            state = state,
+            ready = ready,
+            busy = busy,
+            working = working,
+            onConnect = onConnect,
+            onDispense = onDispense,
+            onHome = onHome,
+            onSlot = onSlot,
+            onNext = onNext,
+            onPrevious = onPrevious,
+        )
+    }
+}
+
+@Composable
+private fun DispenserControls(
+    state: DispenserState,
+    ready: Boolean,
+    busy: Boolean,
+    working: Boolean,
+    onConnect: () -> Unit,
+    onDispense: () -> Unit,
+    onHome: () -> Unit,
+    onSlot: (Int) -> Unit,
+    onNext: () -> Unit,
+    onPrevious: () -> Unit,
+) {
     Column(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxSize()
             .padding(32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -70,9 +119,9 @@ fun DispenserScreen(
 
             if (state.servicesIncomplete) {
                 Text(
-                    text = "The clock and feeding times are missing from this phone's " +
-                        "list of what the dispenser offers. Forget the dispenser in " +
-                        "Bluetooth settings and pair again to pick them up.",
+                    text = "Part of what the dispenser offers is missing from this phone's " +
+                        "list of it. Forget the dispenser in Bluetooth settings and pair " +
+                        "again to pick it up.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                     textAlign = TextAlign.Center,
@@ -105,6 +154,28 @@ fun DispenserScreen(
         }
 
         if (ready) {
+            /*
+             * The reason the app exists, so it comes first and gets a button of
+             * its own: the same turn "Next" makes, but the dispenser plays the
+             * treat tune over it the way it does at a feeding time, which is
+             * what the dog has learned to come for.
+             */
+            Button(
+                onClick = onDispense,
+                enabled = !busy,
+                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 16.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = "Dispense a treat",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+            }
+
+            Spacer(Modifier.height(24.dp))
+            HorizontalDivider()
+            Spacer(Modifier.height(24.dp))
+
             GroupLabel("Go to slot")
 
             /*
@@ -227,7 +298,7 @@ private fun linkText(state: DispenserState): String {
  * is checking that the dispenser agrees with the phone about the time, and for
  * that a reading with a date on it beats a ticking one.
  */
-private fun clockText(clock: DispenserProtocol.Clock?): String = when {
+internal fun clockText(clock: DispenserProtocol.Clock?): String = when {
     clock == null -> "Clock: reading"
     !clock.present -> "Clock: none fitted"
     !clock.valid -> "Clock: never set"
@@ -256,7 +327,7 @@ private fun scheduleText(schedule: DispenserProtocol.Schedule?): String {
     return "Feeding times: $times$next"
 }
 
-private fun slotText(slot: DispenserProtocol.Slot): String = "%02d:%02d".format(slot.hour, slot.minute)
+internal fun slotText(slot: DispenserProtocol.Slot): String = "%02d:%02d".format(slot.hour, slot.minute)
 
 /*
  * Where the drum is sitting. The firmware only names a slot it has established

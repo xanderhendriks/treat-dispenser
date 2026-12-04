@@ -1,4 +1,4 @@
-package com.attodevices.treatdispenser.ui
+package com.nxsolutions.treatdispenser.ui
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
