@@ -13,6 +13,10 @@ extern "C"
 
     typedef struct max98357a_t *max98357a_handle_t;
 
+/* Range of max98357a_set_drive(): a pure sine up to very nearly a square wave */
+#define MAX98357A_DRIVE_PCT_MIN 100
+#define MAX98357A_DRIVE_PCT_MAX 1000
+
     typedef enum
     {
         MAX98357A_MELODY_FOR_THE_LONGEST_TIME = 0,
@@ -76,6 +80,31 @@ extern "C"
      * Query whether a melody is currently playing.
      */
     esp_err_t max98357a_is_playing(max98357a_handle_t handle, bool *out_playing);
+
+    /**
+     * Set how hard the tone generator is overdriven.
+     *
+     * The sine is multiplied by drive_pct / 100 and then clipped back to the
+     * level the volume asks for. 100 leaves a pure sine. Anything above flattens
+     * the peaks, which puts more power into the speaker from the same supply
+     * rail and adds odd harmonics above the note; by 1000 the wave is close to
+     * square, which is about twice the power of the sine. The peak level never
+     * rises, so this cannot push the amplifier any further than full volume
+     * already does.
+     *
+     * Applies to every melody played from here on, and to one already playing
+     * from its next note.
+     *
+     * @param handle Driver handle.
+     * @param drive_pct MAX98357A_DRIVE_PCT_MIN to MAX98357A_DRIVE_PCT_MAX.
+     * @return ESP_OK on success, ESP_ERR_INVALID_ARG for out of range values.
+     */
+    esp_err_t max98357a_set_drive(max98357a_handle_t handle, uint32_t drive_pct);
+
+    /**
+     * Read back the drive set by max98357a_set_drive().
+     */
+    esp_err_t max98357a_get_drive(max98357a_handle_t handle, uint32_t *out_drive_pct);
 
 #ifdef __cplusplus
 }

@@ -32,6 +32,8 @@ typedef struct max98357a_t
     const melody_t *melody;
     uint32_t        repeat_count;
     uint32_t        volume_pct;
+
+    volatile uint32_t drive_pct;
 } max98357a_ctx_t;
 
 static const char *TAG = "max98357a";
@@ -60,6 +62,7 @@ esp_err_t max98357a_init(const max98357a_config_t *config, max98357a_handle_t *o
     }
 
     ctx->sd_mode_gpio_num = config->sd_mode_gpio_num;
+    ctx->drive_pct        = MAX98357A_DRIVE_PCT_MIN;
 
     ctx->done_sem = xSemaphoreCreateBinary();
     if (!ctx->done_sem)
@@ -161,6 +164,28 @@ esp_err_t max98357a_is_playing(max98357a_handle_t handle, bool *out_playing)
     }
 
     *out_playing = handle->playing;
+    return ESP_OK;
+}
+
+esp_err_t max98357a_set_drive(max98357a_handle_t handle, uint32_t drive_pct)
+{
+    if (!handle || drive_pct < MAX98357A_DRIVE_PCT_MIN || drive_pct > MAX98357A_DRIVE_PCT_MAX)
+    {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    handle->drive_pct = drive_pct;
+    return ESP_OK;
+}
+
+esp_err_t max98357a_get_drive(max98357a_handle_t handle, uint32_t *out_drive_pct)
+{
+    if (!handle || !out_drive_pct)
+    {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    *out_drive_pct = handle->drive_pct;
     return ESP_OK;
 }
 
@@ -281,6 +306,7 @@ static bool max98357a_play_note(max98357a_ctx_t *ctx, const melody_note_t *note,
     uint32_t  release_samples = (MAX98357A_RELEASE_MS * MAX98357A_SAMPLE_RATE_HZ) / 1000;
     float     volume          = (float)ctx->volume_pct / 100.0f;
     float     amplitude       = MAX98357A_FULL_SCALE * volume * volume;
+    float     drive           = (float)ctx->drive_pct / 100.0f;
     float     phase           = 0.0f;
     float     start_hz        = note->frequency_hz;
     float     end_hz          = note->sweep_to_hz ? note->sweep_to_hz : start_hz;
@@ -317,7 +343,25 @@ static bool max98357a_play_note(max98357a_ctx_t *ctx, const melody_note_t *note,
                     envelope = (float)remaining / release_samples;
                 }
 
-                value = (int16_t)(amplitude * envelope * sinf(phase));
+                /*
+                 * Overdriving the sine and clipping it back to +/-1 is how the
+                 * board gets louder with the supply rail it has. The amplifier
+                 * already swings rail to rail on a full volume sine, so the
+                 * peak cannot go up; what can is the time spent at the peak.
+                 * The envelope goes on afterwards, so that attack and release
+                 * still ramp the clipped wave instead of being clipped away.
+                 */
+                float shape = drive * sinf(phase);
+                if (shape > 1.0f)
+                {
+                    shape = 1.0f;
+                }
+                else if (shape < -1.0f)
+                {
+                    shape = -1.0f;
+                }
+
+                value = (int16_t)(amplitude * envelope * shape);
 
                 /*
                  * Stepping the phase by a frequency that moves across the

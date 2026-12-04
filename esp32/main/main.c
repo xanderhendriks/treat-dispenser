@@ -400,6 +400,7 @@ void app_main(void)
 
     ESP_ERROR_CHECK(drv8871_init(&motor_cfg, &motor_handle));
     ESP_ERROR_CHECK(max98357a_init(&audio_cfg, &audio_handle));
+    ESP_ERROR_CHECK(max98357a_set_drive(audio_handle, MELODY_DRIVE_PCT));
     ESP_ERROR_CHECK(adc_oneshot_new_unit(&adc1_cfg, &adc1_unit));
     ESP_ERROR_CHECK(i2c_new_master_bus(&i2c_bus_cfg, &i2c_bus));
 

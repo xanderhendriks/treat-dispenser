@@ -22,3 +22,11 @@
 #define SHORT_MELODY       MAX98357A_MELODY_TADA
 #define SHORT_MELODY_TIMES 1
 #define MELODY_VOLUME_PCT  100
+
+/*
+ * How hard the tones are overdriven at boot: 100 is a pure sine, and anything
+ * up to 1000 clips it towards a square wave, louder and buzzier from the same
+ * 3.3 V rail. Left at 100 until the console's `drive` command has been used to
+ * find out what the dog makes of the alternatives.
+ */
+#define MELODY_DRIVE_PCT 100

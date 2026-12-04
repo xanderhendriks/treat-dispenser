@@ -1,5 +1,6 @@
 #include "console.h"
 
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -191,6 +192,12 @@ typedef struct light_level_args
     struct arg_end *end;
 } light_level_args_t;
 
+typedef struct drive_args
+{
+    struct arg_int *pct;
+    struct arg_end *end;
+} drive_args_t;
+
 static speed_args_t          s_speed_args;
 static direction_args_t      s_direction_args;
 static play_args_t           s_play_args;
@@ -212,6 +219,7 @@ static display_soak_args_t      s_display_soak_args;
 static dog_args_t               s_dog_args;
 static light_args_t             s_light_args;
 static light_level_args_t       s_light_level_args;
+static drive_args_t             s_drive_args;
 
 static esp_err_t register_speed_command(void);
 static esp_err_t register_direction_command(void);
@@ -220,6 +228,7 @@ static esp_err_t register_brake_command(void);
 static esp_err_t register_status_command(void);
 static esp_err_t register_play_command(void);
 static esp_err_t register_quiet_command(void);
+static esp_err_t register_drive_command(void);
 static esp_err_t register_time_set_command(void);
 static esp_err_t register_time_get_command(void);
 static esp_err_t register_i2c_scan_command(void);
@@ -266,6 +275,7 @@ static int cmd_brake(int argc, char **argv);
 static int cmd_status(int argc, char **argv);
 static int cmd_play(int argc, char **argv);
 static int cmd_quiet(int argc, char **argv);
+static int cmd_drive(int argc, char **argv);
 static int cmd_time_set(int argc, char **argv);
 static int cmd_time_get(int argc, char **argv);
 static int cmd_i2c_scan(int argc, char **argv);
@@ -409,6 +419,13 @@ esp_err_t console_start(i2c_master_bus_handle_t i2c_bus, drv8871_handle_t motor_
     if (err != ESP_OK)
     {
         ESP_LOGE(TAG, "Failed to register quiet command (%s)", esp_err_to_name(err));
+        return err;
+    }
+
+    err = register_drive_command();
+    if (err != ESP_OK)
+    {
+        ESP_LOGE(TAG, "Failed to register drive command (%s)", esp_err_to_name(err));
         return err;
     }
 
@@ -781,6 +798,22 @@ static esp_err_t register_quiet_command(void)
         .help    = "Stop melody playback",
         .hint    = NULL,
         .func    = &cmd_quiet,
+    };
+
+    return esp_console_cmd_register(&cmd);
+}
+
+static esp_err_t register_drive_command(void)
+{
+    s_drive_args.pct = arg_int0(NULL, NULL, "<100-1000>", "Overdrive in percent, 100 being a pure sine");
+    s_drive_args.end = arg_end(1);
+
+    const esp_console_cmd_t cmd = {
+        .command  = "drive",
+        .help     = "Show or set how hard melodies are overdriven, until the next reboot",
+        .hint     = NULL,
+        .func     = &cmd_drive,
+        .argtable = &s_drive_args,
     };
 
     return esp_console_cmd_register(&cmd);
@@ -1220,6 +1253,49 @@ static int cmd_quiet(int argc, char **argv)
     }
 
     printf("Playback stopped\n");
+    return 0;
+}
+
+static int cmd_drive(int argc, char **argv)
+{
+    esp_err_t err;
+    uint32_t  current;
+
+    int nerrors = arg_parse(argc, argv, (void **) &s_drive_args);
+    if (nerrors != 0)
+    {
+        arg_print_errors(stderr, s_drive_args.end, argv[0]);
+        return 1;
+    }
+
+    if (s_drive_args.pct->count == 0)
+    {
+        err = max98357a_get_drive(s_audio_handle, &current);
+        if (err != ESP_OK)
+        {
+            printf("Failed to read the drive (%s)\n", esp_err_to_name(err));
+            return 1;
+        }
+
+        printf("Drive is %" PRIu32 "%%\n", current);
+        return 0;
+    }
+
+    int pct = s_drive_args.pct->ival[0];
+    if (pct < MAX98357A_DRIVE_PCT_MIN || pct > MAX98357A_DRIVE_PCT_MAX)
+    {
+        printf("Drive is %d to %d percent\n", MAX98357A_DRIVE_PCT_MIN, MAX98357A_DRIVE_PCT_MAX);
+        return 1;
+    }
+
+    err = max98357a_set_drive(s_audio_handle, (uint32_t) pct);
+    if (err != ESP_OK)
+    {
+        printf("Failed to set the drive (%s)\n", esp_err_to_name(err));
+        return 1;
+    }
+
+    printf("Drive set to %d%%\n", pct);
     return 0;
 }
 

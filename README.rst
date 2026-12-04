@@ -689,6 +689,23 @@ The other three are there to be tried from the console with ``play 2 3 60`` and
 the like, and either of the two tunes can have the job back by putting its name
 in those same two lines.
 
+Volume is the other lever, and the board has little of it left. The amplifier
+runs from the 3.3 V rail with its gain strapped to 6 dB, at which a full volume
+sine already swings very nearly rail to rail: about 1.3 W into the 4 ohm
+speaker, and no setting of ``volume_pct`` goes past it. What the driver can
+still do is overdrive the sine and clip it back to the same peak, so that the
+wave spends longer at the rail. ``max98357a_set_drive()`` takes that as a
+percentage: 100 is the pure sine, and by 1000 the wave is close to square,
+which is about twice the power from the same rail. The clipping also adds odd
+harmonics above each note, which lifts the lower notes into the band where a
+22 mm speaker does better, at the price of a buzzier tone.
+
+``drive <100-1000>`` on the console changes it until the next reboot, so the
+two can be compared back to back: ``drive 100``, ``play 5 1 100``, then
+``drive 400`` and the same again. ``MELODY_DRIVE_PCT`` in ``main/melodies.h``
+is what the board boots with, and stays at 100 until one of the others has
+earned the job.
+
 Attention light
 ---------------
 
@@ -799,6 +816,8 @@ The firmware starts a console REPL on UART0. Available commands:
   given volume (melody 0 = For the Longest Time, melody 1 = tada, melody 2 =
   clap, melody 3 = squeak, melody 4 = whistle, melody 5 = slow whoop)
 - ``quiet`` — stop melody playback
+- ``drive [100-1000]`` — show or set how hard melodies are overdriven, until
+  the next reboot (100 = pure sine, 1000 = nearly square and loudest)
 - ``time_set <YYYY-MM-DD> <HH:MM:SS>`` — set the RTC date and time
 - ``time_get`` — show the RTC date and time
 - ``i2c_scan`` — probe every 7-bit address on the I2C bus
