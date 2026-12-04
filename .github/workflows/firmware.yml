@@ -1,0 +1,142 @@
+name: Firmware
+
+# Builds the ESP32 firmware on every change under esp32/.
+# Pushing a tag fw-v<version> (for example fw-v1.0.0) also publishes a release.
+
+on:
+  push:
+    branches: [master]
+    tags: ['fw-v*']
+    paths:
+      - 'esp32/**'
+      - '.github/workflows/firmware.yml'
+  pull_request:
+    paths:
+      - 'esp32/**'
+      - '.github/workflows/firmware.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-24.04
+    # Same ESP-IDF image as the devcontainer: keep in sync with the Dockerfile.
+    container:
+      image: espressif/idf:v5.5.1
+    outputs:
+      version: ${{ steps.build.outputs.version }}
+    steps:
+      - name: Checkout the repository
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0 # history and tags, for git describe in esp32/CMakeLists.txt
+
+      - name: Trust the workspace
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Resolve release version
+        if: startsWith(github.ref, 'refs/tags/fw-v')
+        run: |
+          version="${GITHUB_REF_NAME#fw-v}"
+          test -n "$version"
+          echo "FW_VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Build firmware
+        id: build
+        working-directory: esp32
+        run: |
+          . "$IDF_PATH/export.sh"
+          idf.py build
+          version=$(python -c "import json; print(json.load(open('build/project_description.json'))['project_version'])")
+          # One image holding bootloader, partition table and application,
+          # to flash a blank board at offset 0x0.
+          idf.py merge-bin -o "treat_dispenser-${version}-factory.bin"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          {
+            echo "## Firmware $version"
+            echo '```'
+            idf.py size
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Collect release assets
+        env:
+          VERSION: ${{ steps.build.outputs.version }}
+        run: |
+          build=esp32/build
+          mkdir -p dist
+          cp "$build/treat_dispenser-${VERSION}.bin" \
+             "$build/treat_dispenser-${VERSION}.elf" \
+             "$build/treat_dispenser-${VERSION}.map" \
+             "$build/treat_dispenser-${VERSION}-factory.bin" \
+             "$build/bootloader/bootloader.bin" \
+             "$build/partition_table/partition-table.bin" \
+             "$build/ota_data_initial.bin" \
+             "$build/flasher_args.json" \
+             esp32/sdkconfig \
+             dist/
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+          ls -la dist
+
+      - name: Upload firmware
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: firmware-${{ steps.build.outputs.version }}
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    name: Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/fw-v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout the repository
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0 # history and tags, for the changelog
+
+      - name: Download firmware
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: firmware-${{ needs.build.outputs.version }}
+          path: dist
+
+      - name: Write release notes
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          # Changes under esp32/ since the previous firmware release.
+          previous=$(git describe --tags --abbrev=0 --match 'fw-v*' "${GITHUB_REF_NAME}^" 2>/dev/null || true)
+          chip=$(jq -r '.extra_esptool_args.chip' dist/flasher_args.json)
+          {
+            echo "## Installing"
+            echo
+            echo "- **Update a dispenser:** \`treat_dispenser-${VERSION}.bin\` is the image the app sends over Bluetooth."
+            echo "- **Flash a blank board:** hold BOOT, tap RESET, release BOOT, then \`esptool.py --chip ${chip} write_flash 0x0 treat_dispenser-${VERSION}-factory.bin\`. Every board needs this once, for the bootloader that rolls a failed update back."
+            echo
+            echo "## Changes"
+            echo
+            git log --no-merges --pretty='- %s (%h)' "${previous:+${previous}..}${GITHUB_REF_NAME}" -- esp32/
+          } > notes.md
+          cat notes.md
+
+      - name: Release to GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --verify-tag \
+            --title "Firmware $VERSION" \
+            --notes-file notes.md \
+            --latest
