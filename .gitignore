@@ -15,6 +15,7 @@ kicad/treat_dispenser-backups/*
 kicad/local_library.bak
 kicad/production/**
 kicad/fp-info-cache
+mechanical/**/out/
 android/.gradle
 android/**/build
 android/local.properties

@@ -22,15 +22,17 @@ refuses to request anything above 9V.
 Repository layout
 -----------------
 
-The firmware, the board and the phone app share this repository. Each is built
-by its own workflow (``.github/workflows``) when something under its folder
-changes, and released by pushing a tag with its own prefix:
+The firmware, the board, the phone app and the printed parts share this
+repository. Each is built by its own workflow (``.github/workflows``) when
+something under its folder changes, and released by pushing a tag with its own
+prefix:
 
-============  ==============================================  ==================
-``esp32``     firmware, the subject of this README            ``fw-v<version>``
-``kicad``     schematic and PCB                               ``pcb-v<version>``
-``android``   Android app, see ``android/README.rst``         ``app-v<version>``
-============  ==============================================  ==================
+==============  ==============================================  ===================
+``esp32``       firmware, the subject of this README            ``fw-v<version>``
+``kicad``       schematic and PCB                               ``pcb-v<version>``
+``android``     Android app, see ``android/README.rst``         ``app-v<version>``
+``mechanical``  printed parts, see ``mechanical/README.rst``    ``mech-v<version>``
+==============  ==============================================  ===================
 
 ``git tag -a fw-v1.0.0 -m "Firmware 1.0.0"`` followed by ``git push origin
 fw-v1.0.0`` releases firmware 1.0.0, and nothing else. An app tag has to carry

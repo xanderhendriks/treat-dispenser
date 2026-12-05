@@ -1,0 +1,180 @@
+name: Mechanical
+
+# Generates the printable parts on every change under mechanical/, and checks
+# the housing against the PCB.
+# Pushing a tag mech-v<version> (for example mech-v1.0) also publishes a release.
+
+on:
+  push:
+    branches: [main]
+    tags: ['mech-v*']
+    paths:
+      - 'mechanical/**'
+      - '.github/workflows/mechanical.yml'
+  pull_request:
+    paths:
+      - 'mechanical/**'
+      - '.github/workflows/mechanical.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # PCB release whose STEP export the housing is checked against
+  PCB_RELEASE: pcb-v1.0
+
+jobs:
+  build:
+    name: CAD export
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Checkout the repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Resolve version
+        id: version
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/mech-v* ]]; then
+            version="${GITHUB_REF_NAME#mech-v}"
+          else
+            version="dev-${GITHUB_SHA::7}"
+          fi
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Version: $version"
+
+      - name: Setup Python
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install build123d and the renderer
+        # Same versions as the devcontainer (Dockerfile). OSMesa lets VTK render
+        # the previews without a display.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libosmesa6
+          pip install build123d==0.13.0 vtk==9.7.2
+
+      - name: Export baseplate
+        run: python mechanical/baseplate/baseplate.py
+
+      - name: Export bottom lid
+        run: python mechanical/bottom_lid/bottom_lid.py
+
+      - name: Export display clamp
+        run: python mechanical/display_clamp/display_clamp.py
+
+      - name: Export drive hub
+        run: python mechanical/drive_hub/drive_hub.py
+
+      - name: Export drive module
+        run: python mechanical/drive_module/drive_module.py
+
+      - name: Export food tray
+        run: python mechanical/food_tray/food_tray.py
+
+      - name: Export cover shell
+        run: python mechanical/cover_shell/cover_shell.py
+
+      - name: Download the PCB STEP
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "$PCB_RELEASE" --pattern '*.step' --dir pcb
+
+      - name: Export assembly and check the fit of the PCB
+        run: python mechanical/assembly/assembly.py pcb/*.step
+
+      - name: Render previews
+        run: python mechanical/render_previews.py pcb/*.step
+
+      - name: Collect release assets
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          mkdir -p dist
+          # <part>.<ext> becomes <part>-<version>.<ext>
+          for file in mechanical/*/out/*.step \
+                      mechanical/*/out/*.stl \
+                      mechanical/*/out/*.png; do
+            name=$(basename "$file")
+            cp "$file" "dist/${name%.*}-${VERSION}.${name##*.}"
+          done
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+          ls -la dist
+
+      - name: Upload mechanical files
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: mechanical-${{ steps.version.outputs.version }}
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    name: Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/mech-v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout the repository
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0 # history and tags, for the changelog
+
+      - name: Download mechanical files
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: mechanical-${{ needs.build.outputs.version }}
+          path: dist
+
+      - name: Write release notes
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          # Changes under mechanical/ since the previous mechanical release.
+          previous=$(git describe --tags --abbrev=0 --match 'mech-v*' "${GITHUB_REF_NAME}^" 2>/dev/null || true)
+          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}"
+          img() { echo "![$1](${url}/$1-${VERSION}.png)"; }
+          {
+            echo "| Assembled | Exploded | Inside, from below |"
+            echo "| --- | --- | --- |"
+            echo "| $(img assembly_closed) | $(img assembly_exploded) | $(img assembly_inside) |"
+            echo
+            echo "| Baseplate | Food tray | Cover |"
+            echo "| --- | --- | --- |"
+            echo "| $(img baseplate_top) | $(img food_tray_top) | $(img cover_shell_top) |"
+            echo "| $(img baseplate_bottom) | $(img food_tray_bottom) | $(img cover_shell_bottom) |"
+            echo
+            echo "| Drive hub | Drive module | Bottom lid | Display clamp |"
+            echo "| --- | --- | --- | --- |"
+            echo "| $(img drive_hub) | $(img drive_module) | $(img bottom_lid) | $(img display_clamp) |"
+            echo
+            echo "## Files"
+            echo
+            echo "- \`.stl\`: printed parts, already in print orientation. Print the dowel pin three times."
+            echo "- \`.step\`: the same parts as solids, plus \`assembly\` with every part in place: printed parts, motor, display and PCB"
+            echo "- \`.png\`: the previews above"
+            echo
+            echo "The housing is checked against the STEP export of the \`${PCB_RELEASE}\` board."
+            echo
+            echo "## Changes"
+            echo
+            git log --no-merges --pretty='- %s (%h)' "${previous:+${previous}..}${GITHUB_REF_NAME}" -- mechanical/
+          } > notes.md
+          cat notes.md
+
+      - name: Release to GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --verify-tag \
+            --title "Mechanical $VERSION" \
+            --notes-file notes.md \
+            --latest=false
