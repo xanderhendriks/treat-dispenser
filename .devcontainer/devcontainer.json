@@ -7,7 +7,8 @@
     "workspaceFolder": "/workspace/esp32",
     "containerUser": "ubuntu",
     "mounts": [
-        // All of /dev so USB serial devices attached after container start (usbipd) show up
+        // All of /dev so USB devices attached after container start (usbipd) show up:
+        // the J-Link and serial ports for the firmware, a phone for adb
         "source=/dev,target=/dev,type=bind,consistency=cached",
         // Wayland Display
         "source=${env:XDG_RUNTIME_DIR}/${env:WAYLAND_DISPLAY},target=/tmp/${env:WAYLAND_DISPLAY},type=bind,consistency=cached"
@@ -26,11 +27,25 @@
                     "editor.defaultFormatter": "ms-vscode.cpptools"
                 },
                 "editor.formatOnSave": true,
-                "cmake.configureOnOpen": false
+                "cmake.configureOnOpen": false,
+                // CAD scripts in mechanical/ run in the build123d environment
+                "python.defaultInterpreterPath": "/opt/cad/bin/python",
+                // The app in android/ builds with the JDK from the Dockerfile
+                "java.configuration.runtimes": [
+                    {
+                        "name": "JavaSE-21",
+                        "path": "/usr/lib/jvm/java-21-openjdk-amd64",
+                        "default": true
+                    }
+                ]
             },
             "extensions": [
+                "bernhard-42.ocp-cad-viewer",
                 "espressif.esp-idf-extension",
-                "ms-vscode.cpptools-extension-pack"
+                "fwcd.kotlin",
+                "ms-python.python",
+                "ms-vscode.cpptools-extension-pack",
+                "vscjava.vscode-java-pack"
             ]
         }
     }

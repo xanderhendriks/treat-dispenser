@@ -24,10 +24,10 @@ Android Studio, opened on the ``android`` directory rather than the repository
 root. It picks up the Gradle wrapper and uses its own SDK; nothing else has to
 be installed.
 
-The dev container is the other way in: open the repository in VS Code, reopen
-it in a container and pick the app's one (``.devcontainer/app``, next to the
-firmware's), which provides a JDK 17, the Android SDK and Gradle. Either path
-builds the same thing.
+The dev container is the other way in: open the repository in VS Code and
+reopen it in the container, which provides a JDK 21, the Android SDK and Gradle
+next to the firmware's tools. It opens on ``esp32``; ``.code-workspace`` adds
+the ``android`` folder. Either path builds the same thing.
 
 Versions
 ~~~~~~~~

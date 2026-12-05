@@ -44,10 +44,16 @@ icon.
 Development environment
 -----------------------
 
-Open the repository in VS Code and reopen it in the dev container; of the two
-on offer, the firmware's is ``.devcontainer/devcontainer.json``, which builds
-the ``Dockerfile``. The container provides ESP-IDF, clang-format and the SEGGER
-J-Link tools.
+Open the repository in VS Code and reopen it in the dev container
+(``.devcontainer/devcontainer.json``, which builds the ``Dockerfile``). One
+container serves the whole repository: ESP-IDF, clang-format and the SEGGER
+J-Link tools for the firmware, a JDK, the Android SDK and Gradle for the app,
+and build123d with the OCP CAD Viewer bridge for the scripts in ``mechanical``.
+Those run with ``cad-python`` rather than ``python``, which in every shell is
+the ESP-IDF one.
+
+The container opens on ``esp32``. ``.code-workspace`` adds ``android`` and the
+repository root next to it.
 
 Building
 --------

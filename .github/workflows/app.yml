@@ -59,7 +59,7 @@ jobs:
           echo "Version: $version"
 
       - name: Setup Java
-        # Same JDK as the dev container: keep in sync with .devcontainer/app/Dockerfile.
+        # Same JDK as the dev container: keep in sync with the Dockerfile.
         uses: actions/setup-java@v6.3.0
         with:
           distribution: temurin
