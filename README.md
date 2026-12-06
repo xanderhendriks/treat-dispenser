@@ -1,6 +1,10 @@
 # Treat Dispenser
 
-A dispenser that turns a tray of treats under a feeding opening at set times,
+This project started when Blake, our dog, had two epileptic seizures. He was
+put on medicine that he has to take every 8 hours, and I made this device to
+make it easy to give it to him at the right time.
+
+The dispenser turns a tray of treats under a feeding opening at set times,
 calls the dog with a melody and a light, and shows a clock on a round display.
 A phone app moves the tray, changes the settings and updates the firmware over
 Bluetooth.
@@ -44,12 +48,10 @@ repository root next to it.
 
 ## Mechanical parts
 
-The printed parts are modelled in build123d under `mechanical`. The scripts are
-ports of the Fusion 360 design `treat_dispenser` and were checked against it
-part by part; they are now the source of the parts. Each part has its own
-folder, and its script writes STEP and STL files to an `out` folder next to
-it, with every file name starting with the part's name. The STL files are
-already in print orientation.
+The printed parts are modelled in build123d under `mechanical`. Each part has
+its own folder, and its script writes STEP and STL files to an `out` folder
+next to it, with every file name starting with the part's name. The STL files
+are already in print orientation.
 
 | Script | Part |
 |----|----|
@@ -73,14 +75,12 @@ The STL, STEP and preview files are attached to each
 All scripts share one frame: origin on the axis of the dispenser, Z up from the
 underside, the display on the -Y side and the USB-C socket on the +Y side.
 Units are millimetres. Screw holes that take a screw directly have a modelled
-thread (`mechanical/threads.py`): they are printed, not tapped. The parts have
-the colours of the Fusion design: orange housing, lid and clamp, white tray and
-drive, blue cover.
+thread (`mechanical/threads.py`): they are printed, not tapped.
 
 `mechanical/bought` holds the STEP models of the two bought parts that the
-housing is built around, as exported from the Fusion design: the JGY-370 gear
-motor and the ER-TFTM1.28-1 display. The other bought parts are not modelled:
-the two attention LEDs, the magnets, the heat-set inserts and the screws.
+housing is built around: the JGY-370 gear motor and the ER-TFTM1.28-1 display.
+The other bought parts are not modelled: the two attention LEDs, the magnets,
+the heat-set inserts and the screws.
 
 ### Running the scripts
 
@@ -128,24 +128,6 @@ under the deck. The bought parts are shown in one colour per body. It renders
 off-screen with VTK on OSMesa (`pip install vtk==9.7.2`,
 `apt install libosmesa6`; both are in the dev container). The mechanical
 release shows the previews in its notes.
-
-### Differences from the Fusion design
-
-The parts were compared with the solids exported from Fusion, by volume, by
-cross-section and by subtracting one from the other. Cover, bottom lid, display
-clamp and drive module are identical. What differs elsewhere is far below what
-a printer resolves:
-
-- The two blends at each end of the display facet of the base are surfaces that
-  the CAD kernel cannot make with a fillet. They are computed in
-  `mechanical/baseplate/facet_blend.py` and lofted, and differ from Fusion's by
-  about 0.01 mm3 at each end. The sliver of ledge beside them, less than 0.2 mm
-  wide, is left square.
-- The thread for the grub screw in the hub differs by 0.2 mm3.
-- The rounds on the rim and the pocket mouths of the tray differ by 0.3 mm3 in
-  total.
-- The numbers in the pockets of the tray are stored as outlines
-  (`mechanical/food_tray/pocket_numbers.py`) rather than set from a font.
 
 ## Android app
 
@@ -220,14 +202,45 @@ usbipd list
 usbipd attach --wsl --busid <id>
 ```
 
-Then, from the `android` directory:
+WSL also has to let an ordinary user open the phone, which it does not by
+default: the device node belongs to root, and `adb devices` then lists the
+phone with `no permissions`. The container shares `/dev` with WSL, so the udev
+rule goes into WSL, once, and applies to any phone with USB debugging on:
 
 ```sh
+echo 'SUBSYSTEM=="usb", ENV{ID_USB_INTERFACES}=="*:ff4201:*", MODE="0660", GROUP="plugdev"' \
+    | sudo tee /etc/udev/rules.d/51-android.rules
+sudo udevadm control --reload-rules
+sudo udevadm trigger --subsystem-match=usb --action=change
+```
+
+Then, from the `android` directory in the container:
+
+```sh
+adb devices
 ./gradlew installDebug
 ```
 
-`adb devices` should list the phone first; USB debugging has to be on and the
-computer trusted.
+`adb devices` should list the phone as `device`. `unauthorized` means the
+prompt on the phone to trust the computer has not been accepted yet; USB
+debugging has to be on.
+
+A released version is the `treat_dispenser-<version>.apk` attached to its
+[app release](https://github.com/xanderhendriks/treat-dispenser/releases?q=app-v&expanded=true).
+Download it on the phone and open it there, or install it over the same
+connection:
+
+```sh
+adb install treat_dispenser-1.0.0.apk
+```
+
+Keep the phone unlocked while it installs: it may ask to confirm the install,
+and the command waits until that is answered.
+
+A debug build, a build from Android Studio and a release are each signed with a
+different key, and Android refuses to replace an app with one signed
+differently (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`). Uninstall the app from the
+phone first when switching between them.
 
 ### How the link works
 
